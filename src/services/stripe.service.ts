@@ -117,8 +117,18 @@ export async function createSubscriptionCheckout(userId: string, planId: string)
 
 /* ─── Coins Checkout ─── */
 
-export async function createCoinsCheckout(userId: string, packageIndex: number) {
-  const pkg = COINS_PACKAGES[packageIndex];
+export async function createCoinsCheckout(userId: string, packageSelector: number | string) {
+  let pkg: (typeof COINS_PACKAGES)[number] | undefined;
+  if (typeof packageSelector === "number") {
+    pkg = COINS_PACKAGES[packageSelector];
+  } else {
+    pkg = COINS_PACKAGES.find(
+      (p) =>
+        p.stripePriceId === packageSelector ||
+        p.stripeProductId === packageSelector
+    );
+  }
+
   if (!pkg) {
     const err = new Error("Invalid coins package");
     (err as any).statusCode = 400;
@@ -155,23 +165,32 @@ export async function createCoinsCheckout(userId: string, packageIndex: number) 
     status: "Pending",
   });
 
+  const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] = pkg.stripePriceId
+    ? [
+        {
+          price: pkg.stripePriceId,
+          quantity: 1,
+        },
+      ]
+    : [
+        {
+          price_data: {
+            currency: "usd",
+            product_data: {
+              name: pkg.label,
+              description: `Purchase ${pkg.coins} coins`,
+            },
+            unit_amount: pkg.priceCents,
+          },
+          quantity: 1,
+        },
+      ];
+
   const session = await stripe.checkout.sessions.create({
     customer: customerId,
     mode: "payment",
     payment_method_types: ["card"],
-    line_items: [
-      {
-        price_data: {
-          currency: "usd",
-          product_data: {
-            name: pkg.label,
-            description: `Purchase ${pkg.coins} coins`,
-          },
-          unit_amount: pkg.priceCents,
-        },
-        quantity: 1,
-      },
-    ],
+    line_items: lineItems,
     success_url: `${baseUrl}/coins/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${baseUrl}/coins/cancel`,
     metadata: {
@@ -179,6 +198,8 @@ export async function createCoinsCheckout(userId: string, packageIndex: number) 
       coins: pkg.coins.toString(),
       purchaseId: purchase._id.toString(),
       packageLabel: pkg.label,
+      stripeProductId: pkg.stripeProductId || "",
+      stripePriceId: pkg.stripePriceId || "",
     },
   });
 
@@ -472,6 +493,8 @@ export async function getCoinsPackages() {
     priceDisplay: `$${(p.priceCents / 100).toFixed(2)}`,
     appStoreProductId: p.appStoreProductId,
     googlePlayProductId: p.googlePlayProductId,
+    stripeProductId: p.stripeProductId,
+    stripePriceId: p.stripePriceId,
   }));
 }
 

@@ -247,6 +247,8 @@ export interface CoinPackageDef {
   bonusText: string;
   appStoreProductId: string;
   googlePlayProductId: string;
+  stripeProductId?: string;
+  stripePriceId?: string;
 }
 
 export const COINS_PACKAGES: CoinPackageDef[] = [
@@ -262,6 +264,8 @@ export const COINS_PACKAGES: CoinPackageDef[] = [
     bonusText: "",
     appStoreProductId: "com.shawntorres.ineedprayer.coins100",
     googlePlayProductId: "coins100",
+    stripeProductId: "prod_VgAceEWkXgcfOl",
+    stripePriceId: "price_1UeoHM2L3J2koGvdVtcOx1Ee",
   },
   {
     name: "Popular",
@@ -275,6 +279,8 @@ export const COINS_PACKAGES: CoinPackageDef[] = [
     bonusText: "500 + 25 bonus",
     appStoreProductId: "com.shawntorres.ineedprayer.coins500",
     googlePlayProductId: "coins500",
+    stripeProductId: "prod_VgAdigOghOqyJA",
+    stripePriceId: "price_1UeoI42L3J2koGvdQXiXCKsU",
   },
   {
     name: "Supporter",
@@ -288,6 +294,8 @@ export const COINS_PACKAGES: CoinPackageDef[] = [
     bonusText: "1,000 + 100 bonus",
     appStoreProductId: "com.shawntorres.ineedprayer.coins1000",
     googlePlayProductId: "coins1000",
+    stripeProductId: "prod_VgAeZ6bs2x8HF7",
+    stripePriceId: "price_1UeoIl2L3J2koGvdiXhBvb4F",
   },
   {
     name: "Best Value",
@@ -301,6 +309,8 @@ export const COINS_PACKAGES: CoinPackageDef[] = [
     bonusText: "2,500 + 250 bonus",
     appStoreProductId: "com.shawntorres.ineedprayer.coins2500",
     googlePlayProductId: "coins2500",
+    stripeProductId: "prod_VgAf6BCjIiOK2D",
+    stripePriceId: "price_1UeoKJ2L3J2koGvdthjBEW0G",
   },
   {
     name: "Patron",
@@ -314,6 +324,8 @@ export const COINS_PACKAGES: CoinPackageDef[] = [
     bonusText: "5,000 + 750 bonus",
     appStoreProductId: "com.shawntorres.ineedprayer.coins5000",
     googlePlayProductId: "coins5000",
+    stripeProductId: "prod_VgAgygbvD2zDCU",
+    stripePriceId: "price_1UeoL32L3J2koGvd8akLm7Dr",
   },
 ];
 

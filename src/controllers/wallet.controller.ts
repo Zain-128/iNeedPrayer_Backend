@@ -34,7 +34,7 @@ export const getPackages = async (_req: AuthRequest, res: Response) => {
 export const purchaseCoins = async (req: AuthRequest, res: Response) => {
   try {
     if (!req.userId) return res.status(401).json({ message: "Unauthorized" });
-    const { packageIndex, customCoins } = req.body ?? {};
+    const { packageIndex, customCoins, stripePriceId } = req.body ?? {};
 
     if (customCoins !== undefined && customCoins !== null) {
       const checkout = await stripeService.createCustomCoinsCheckout(
@@ -44,15 +44,21 @@ export const purchaseCoins = async (req: AuthRequest, res: Response) => {
       return res.json(checkout);
     }
 
-    if (packageIndex === undefined || packageIndex === null) {
+    const selector =
+      stripePriceId ||
+      (packageIndex !== undefined && packageIndex !== null
+        ? Number(packageIndex)
+        : undefined);
+
+    if (selector === undefined) {
       return res.status(400).json({
-        message: "packageIndex or customCoins is required",
+        message: "packageIndex, stripePriceId, or customCoins is required",
       });
     }
 
     const checkout = await stripeService.createCoinsCheckout(
       req.userId,
-      Number(packageIndex)
+      selector
     );
     return res.json(checkout);
   } catch (err) {
