@@ -10,12 +10,15 @@ const paymentMethodSchema = new mongoose.Schema(
     brand: { type: String, default: "card" },
     last4: { type: String, required: true },
     holderName: { type: String, default: "" },
-    /** Placeholder until a real PSP is integrated */
+    expiry: { type: String, default: "" },
+    isDefault: { type: Boolean, default: false },
+    stripePaymentMethodId: { type: String, default: "" },
+    type: { type: String, default: "card" },
     token: { type: String, default: "" },
   },
   { timestamps: true }
 );
 
-paymentMethodSchema.index({ user: 1 });
+paymentMethodSchema.index({ user: 1, isDefault: -1 });
 
 export const PaymentMethod = mongoose.model("PaymentMethod", paymentMethodSchema);

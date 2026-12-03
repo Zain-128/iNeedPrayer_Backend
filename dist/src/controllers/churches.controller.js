@@ -122,7 +122,8 @@ export const sendVerification = async (req, res) => {
         const id = paramStr(req.params.id);
         if (!mongoose.isValidObjectId(id))
             return invalidId(res);
-        const result = await churchesService.sendChurchVerification(id, req.userId);
+        const channel = req.body?.channel;
+        const result = await churchesService.sendChurchVerification(id, req.userId, channel);
         return res.json(result);
     }
     catch (err) {
@@ -772,6 +773,21 @@ export const updateLiveSettings = async (req, res) => {
         if (!mongoose.isValidObjectId(churchId))
             return invalidId(res);
         const result = await churchesService.updateLiveStreamSettings("church", churchId, req.userId, req.body ?? {});
+        return res.json(result);
+    }
+    catch (err) {
+        const e = err;
+        return res.status(e.statusCode ?? 500).json({ message: e.message });
+    }
+};
+export const getAnalytics = async (req, res) => {
+    try {
+        if (!req.userId)
+            return res.status(401).json({ message: "Unauthorized" });
+        const churchId = paramStr(req.params.id || req.params.churchId);
+        if (!mongoose.isValidObjectId(churchId))
+            return invalidId(res);
+        const result = await churchesService.getChurchAnalytics(churchId, req.userId);
         return res.json(result);
     }
     catch (err) {

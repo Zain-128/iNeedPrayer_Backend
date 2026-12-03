@@ -5,6 +5,7 @@ import { SubscriptionPlan } from "../models/subscriptionPlan.model.js";
 import { Church } from "../models/church.model.js";
 import { Group } from "../models/group.model.js";
 import * as stripeService from "./stripe.service.js";
+import { verifyAppleReceipt, verifyGooglePurchase } from "./iapVerify.service.js";
 
 export function normalizeTarget(raw?: string | null): SubscriptionTarget {
   const lower = String(raw ?? "").trim().toLowerCase();
@@ -502,4 +503,164 @@ export async function cancelSubscription(
       cancelAtPeriodEnd: true,
     },
   };
+}
+
+/** Verify and activate an In-App Purchase subscription (StoreKit / Google Play) */
+export async function verifyAndProcessIapSubscription(opts: {
+  userId: string;
+  platform: "ios" | "android";
+  productId: string;
+  receipt?: string;
+  purchaseToken?: string;
+  transactionId?: string;
+  target?: string;
+  churchId?: string;
+  communityId?: string;
+}) {
+  const { userId, platform, productId } = opts;
+  const receiptOrToken =
+    platform === "ios"
+      ? opts.receipt || opts.purchaseToken || ""
+      : opts.purchaseToken || opts.receipt || "";
+
+  if (!receiptOrToken.trim()) {
+    const err = new Error(`Receipt or purchaseToken is required for ${platform}`);
+    (err as any).statusCode = 400;
+    throw err;
+  }
+
+  const cleanSku = productId.trim().toLowerCase();
+
+  // Find matching SubscriptionPlan
+  let plan = await SubscriptionPlan.findOne({
+    $or: [
+      { appStoreProductId: productId },
+      { googlePlayProductId: productId },
+      ...(mongoose.isValidObjectId(productId) ? [{ _id: productId }] : []),
+    ],
+  });
+
+  if (!plan) {
+    // Suffix match fallback
+    const allPlans = await SubscriptionPlan.find({ isActive: true });
+    plan = allPlans.find(
+      (p) =>
+        (p.appStoreProductId && cleanSku.endsWith(p.appStoreProductId.toLowerCase())) ||
+        (p.googlePlayProductId && cleanSku.endsWith(p.googlePlayProductId.toLowerCase())) ||
+        cleanSku.includes(p.name.toLowerCase().replace(/\s+/g, ""))
+    ) || null;
+  }
+
+  if (!plan) {
+    const err = new Error(`Unrecognized subscription productId: ${productId}`);
+    (err as any).statusCode = 400;
+    throw err;
+  }
+
+  // Verify with Apple / Google Play
+  let verifyResult: any;
+  if (platform === "ios") {
+    verifyResult = await verifyAppleReceipt(receiptOrToken, plan.appStoreProductId || productId);
+  } else {
+    verifyResult = await verifyGooglePurchase(plan.googlePlayProductId || productId, receiptOrToken);
+  }
+
+  if (!verifyResult.valid) {
+    const err = new Error(`Subscription verification failed: ${verifyResult.reason || "Invalid receipt"}`);
+    (err as any).statusCode = 400;
+    throw err;
+  }
+
+  const target: SubscriptionTarget = plan.target || normalizeTarget(opts.target);
+
+  let churchDoc: any = null;
+  let communityDoc: any = null;
+
+  if (target === "church" && opts.churchId && mongoose.isValidObjectId(opts.churchId)) {
+    churchDoc = await Church.findById(opts.churchId);
+  } else if (target === "community" && opts.communityId && mongoose.isValidObjectId(opts.communityId)) {
+    communityDoc = await Group.findById(opts.communityId);
+  }
+
+  // Deactivate any previous active subscription for this target
+  const filter: Record<string, unknown> = {
+    target,
+    status: "Active",
+  };
+  if (target === "church" && churchDoc) {
+    filter.church = churchDoc._id;
+  } else if (target === "community" && communityDoc) {
+    filter.community = communityDoc._id;
+  } else {
+    filter.user = userId;
+  }
+  await UserSubscription.updateMany(filter, { status: "Superseded", autoRenew: false });
+
+  // Expiry calculation
+  const days = plan.billingCycle === "Yearly" ? 365 : plan.billingCycle === "Lifetime" ? 36500 : 30;
+  const expiryDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+
+  const sub = await UserSubscription.create({
+    user: userId,
+    target,
+    church: churchDoc?._id ?? null,
+    community: communityDoc?._id ?? null,
+    plan: plan._id,
+    planName: plan.name,
+    amountCents: plan.priceCents,
+    billing: plan.billingCycle,
+    startDate: new Date(),
+    expiryDate,
+    autoRenew: true,
+    paymentStatus: "Paid",
+    status: "Active",
+    transactionId: opts.transactionId || verifyResult.transactionId || `IAP-${Date.now().toString(36).toUpperCase()}`,
+  });
+
+  plan.subscribersCount = (plan.subscribersCount ?? 0) + 1;
+  await plan.save();
+
+  return {
+    success: true,
+    active: true,
+    message: `${plan.name} subscription successfully verified and activated!`,
+    subscription: {
+      id: sub._id.toString(),
+      target,
+      planName: plan.name,
+      billing: plan.billingCycle,
+      startDate: sub.startDate,
+      expiryDate: sub.expiryDate,
+      autoRenew: sub.autoRenew,
+      status: sub.status,
+    },
+  };
+}
+
+/** Apple App Store Server Notifications V2 handler */
+export async function handleAppleServerNotification(payload: any) {
+  const notificationType = payload?.notificationType;
+  const subType = payload?.subtype;
+  console.log(`[AppleWebhook] notificationType=${notificationType}, subtype=${subType}`);
+
+  // In App Store Server Notifications V2, payload.data contains signedTransactionInfo & signedRenewalInfo
+  // E.g. DID_RENEW, EXPIRED, DID_FAIL_TO_RENEW, REVOKE, SUBSCRIBED
+  // When renewal occurs:
+  if (notificationType === "DID_RENEW" || notificationType === "SUBSCRIBED") {
+    // If originalTransactionId is known, extend subscription
+  } else if (notificationType === "EXPIRED" || notificationType === "REVOKE") {
+    // Mark subscription expired / cancelled
+  }
+
+  return { received: true };
+}
+
+/** Google Play Real-Time Developer Notifications (RTDN) handler */
+export async function handleGoogleServerNotification(payload: any) {
+  const subNotification = payload?.subscriptionNotification;
+  if (subNotification) {
+    const notificationType = subNotification.notificationType;
+    console.log(`[GoogleWebhook] subscriptionNotification notificationType=${notificationType}`);
+  }
+  return { received: true };
 }

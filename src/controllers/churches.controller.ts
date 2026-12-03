@@ -117,7 +117,8 @@ export const sendVerification = async (req: AuthRequest, res: Response) => {
     if (!req.userId) return res.status(401).json({ message: "Unauthorized" });
     const id = paramStr(req.params.id);
     if (!mongoose.isValidObjectId(id)) return invalidId(res);
-    const result = await churchesService.sendChurchVerification(id, req.userId);
+    const channel = req.body?.channel as "email" | "phone" | "sms" | undefined;
+    const result = await churchesService.sendChurchVerification(id, req.userId, channel);
     return res.json(result);
   } catch (err) {
     const e = err as Error & { statusCode?: number };
@@ -788,6 +789,22 @@ export const updateLiveSettings = async (req: AuthRequest, res: Response) => {
       churchId,
       req.userId,
       req.body ?? {}
+    );
+    return res.json(result);
+  } catch (err) {
+    const e = err as Error & { statusCode?: number };
+    return res.status(e.statusCode ?? 500).json({ message: e.message });
+  }
+};
+
+export const getAnalytics = async (req: AuthRequest, res: Response) => {
+  try {
+    if (!req.userId) return res.status(401).json({ message: "Unauthorized" });
+    const churchId = paramStr(req.params.id || req.params.churchId);
+    if (!mongoose.isValidObjectId(churchId)) return invalidId(res);
+    const result = await churchesService.getChurchAnalytics(
+      churchId,
+      req.userId
     );
     return res.json(result);
   } catch (err) {

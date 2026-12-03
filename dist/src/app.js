@@ -26,6 +26,7 @@ import { dbConnect } from "./configs/db.connect.js";
 import { ALLOWED_ORIGINS, UPLOAD_ROOT, STRIPE_WEBHOOK_SECRET } from "./contants.js";
 import { ensureUploadDir } from "./utils/ensureUploadDir.js";
 import * as stripeService from "./services/stripe.service.js";
+import * as subscriptionService from "./services/subscription.service.js";
 const app = express();
 void ensureUploadDir()
     .then(() => console.log(`Uploads dir ready: ${UPLOAD_ROOT}`))
@@ -78,6 +79,28 @@ if (STRIPE_WEBHOOK_SECRET) {
 }
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+// Apple App Store Server Notifications V2 Webhook
+app.post("/api/webhooks/apple", async (req, res) => {
+    try {
+        const result = await subscriptionService.handleAppleServerNotification(req.body);
+        return res.json(result);
+    }
+    catch (err) {
+        console.warn("[AppleWebhook] Error:", err?.message);
+        return res.status(200).json({ received: true });
+    }
+});
+// Google Play Real-Time Developer Notifications (RTDN) Webhook
+app.post("/api/webhooks/google", async (req, res) => {
+    try {
+        const result = await subscriptionService.handleGoogleServerNotification(req.body);
+        return res.json(result);
+    }
+    catch (err) {
+        console.warn("[GoogleWebhook] Error:", err?.message);
+        return res.status(200).json({ received: true });
+    }
+});
 app.use("/uploads", express.static(UPLOAD_ROOT, {
     fallthrough: true,
     maxAge: "7d",
@@ -113,6 +136,7 @@ app.use("/api/groups", groupsRoutes);
 app.use("/api/conversations", conversationsRoutes);
 app.use("/api/notifications", notificationsRoutes);
 app.use("/api/payment-methods", paymentRoutes);
+app.use("/api/payment", paymentRoutes);
 app.use("/api/subscription", subscriptionRoutes);
 app.use("/api/subscriptions", subscriptionRoutes);
 app.use("/api/upload", uploadRoutes);

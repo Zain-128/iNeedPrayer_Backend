@@ -115,3 +115,32 @@ export const purchaseCoins = async (req, res) => {
         return res.status(e.statusCode ?? 500).json({ message: e.message });
     }
 };
+export const verifyIapSubscription = async (req, res) => {
+    try {
+        if (!req.userId)
+            return res.status(401).json({ message: "Unauthorized" });
+        const { platform, productId, receipt, purchaseToken, transactionId, target, churchId, communityId } = req.body ?? {};
+        if (!platform || (platform !== "ios" && platform !== "android")) {
+            return res.status(400).json({ message: "platform must be 'ios' or 'android'" });
+        }
+        if (!productId) {
+            return res.status(400).json({ message: "productId is required" });
+        }
+        const result = await subscriptionService.verifyAndProcessIapSubscription({
+            userId: req.userId,
+            platform,
+            productId: String(productId),
+            receipt: receipt ? String(receipt) : undefined,
+            purchaseToken: purchaseToken ? String(purchaseToken) : undefined,
+            transactionId: transactionId ? String(transactionId) : undefined,
+            target,
+            churchId,
+            communityId,
+        });
+        return res.json(result);
+    }
+    catch (err) {
+        const e = err;
+        return res.status(e.statusCode ?? 500).json({ message: e.message });
+    }
+};

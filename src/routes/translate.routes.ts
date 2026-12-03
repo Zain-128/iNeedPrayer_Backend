@@ -10,7 +10,7 @@ const router = Router();
 router.post("/", optionalAuth, translateRateLimiter, translateController.translateText);
 
 // Language preference synchronization for registered users
-router.get("/preference", protect, translateController.getLanguagePreference);
+router.get("/preference", optionalAuth, translateController.getLanguagePreference);
 router.post("/preference", protect, translateController.updateLanguagePreference);
 router.patch("/preference", protect, translateController.updateLanguagePreference);
 router.put("/preference", protect, translateController.updateLanguagePreference);

@@ -96,7 +96,11 @@ export const getLanguagePreference = async (
 ) => {
   try {
     if (!req.userId) {
-      return res.status(401).json({ message: "Unauthorized" });
+      return res.json({
+        success: true,
+        preferredLanguage: null,
+        supportedLanguages: TRANSLATION_SUPPORTED_LANGUAGES,
+      });
     }
     const user = await User.findById(req.userId)
       .select("preferredLanguage")

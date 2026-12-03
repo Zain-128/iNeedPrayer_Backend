@@ -51,6 +51,9 @@ router.post("/:id/follow-invites/:inviteId/resend", protect, churchesController.
 router.post("/:id/verification/send", protect, churchVerificationRateLimiter, churchesController.sendVerification);
 router.post("/:id/verify", optionalAuth, churchesController.verifyChurch);
 
+// Analytics
+router.get("/:id/analytics", protect, churchesController.getAnalytics);
+
 // --- Church Invitations (Multiple userIds) ---
 router.post("/:churchId/invite", protect, churchesController.inviteFollowers);
 router.post("/:churchId/invites", protect, churchesController.inviteFollowers);
