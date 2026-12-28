@@ -7,7 +7,12 @@ import {
 } from "../contants.js";
 import { User } from "../models/user.model.js";
 import { UserCoins, CoinPurchase } from "../models/coins.model.js";
-import { UserSubscription } from "../models/userSubscription.model.js";
+import {
+  UserSubscription,
+  activeSubscriptionFilter,
+  type SubscriptionProvider,
+  type SubscriptionTarget,
+} from "../models/userSubscription.model.js";
 import { SubscriptionPlan } from "../models/subscriptionPlan.model.js";
 import { PlatformTransaction } from "../models/platformTransaction.model.js";
 import { queueEmail } from "./email/mailer.js";
@@ -48,7 +53,11 @@ export function constructWebhookEvent(body: Buffer, sig: string): Stripe.Event {
 
 /* ─── Subscription Checkout ─── */
 
-export async function createSubscriptionCheckout(userId: string, planId: string) {
+export async function createSubscriptionCheckout(
+  userId: string,
+  planId: string,
+  owner: { churchId?: string; communityId?: string } = {}
+) {
   const user = await User.findById(userId);
   if (!user) {
     const err = new Error("User not found");
@@ -83,6 +92,17 @@ export async function createSubscriptionCheckout(userId: string, planId: string)
   const interval: Stripe.SubscriptionCreateParams.Item.PriceData.Recurring.Interval =
     plan.billingCycle === "Yearly" ? "year" : "month";
 
+  // Also kept on the subscription, for the events that only carry that.
+  const metadata = {
+    userId,
+    planId: plan._id.toString(),
+    planName: plan.name,
+    billingCycle: plan.billingCycle,
+    target: plan.target || "individual",
+    churchId: owner.churchId ?? "",
+    communityId: owner.communityId ?? "",
+  };
+
   const session = await stripe.checkout.sessions.create({
     customer: customerId,
     mode: "subscription",
@@ -104,12 +124,8 @@ export async function createSubscriptionCheckout(userId: string, planId: string)
     ],
     success_url: `${baseUrl}/subscription/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${baseUrl}/subscription/cancel`,
-    metadata: {
-      userId: userId,
-      planId: plan._id.toString(),
-      planName: plan.name,
-      billingCycle: plan.billingCycle,
-    },
+    metadata,
+    subscription_data: { metadata },
   });
 
   return { sessionId: session.id, url: session.url };
@@ -214,64 +230,50 @@ export async function createCoinsCheckout(userId: string, packageSelector: numbe
 
 export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
   const metadata = session.metadata;
-  if (!metadata) return;
+  if (!metadata || session.payment_status === "unpaid") return;
 
   // Subscription checkout
   if (metadata.planId && metadata.userId) {
-    const existing = await UserSubscription.findOne({
-      user: metadata.userId,
-      status: "Active",
+    const subscriptionId = idOf(session.subscription);
+    if (!subscriptionId) return;
+
+    const known = await UserSubscription.exists({
+      provider: "stripe",
+      providerSubscriptionId: subscriptionId,
     });
-    if (existing) return; // already active
+    if (known) return;
 
-    const expiryDate = new Date();
-    if (metadata.billingCycle === "Yearly") {
-      expiryDate.setFullYear(expiryDate.getFullYear() + 1);
-    } else {
-      expiryDate.setMonth(expiryDate.getMonth() + 1);
-    }
+    const [plan, subscription] = await Promise.all([
+      SubscriptionPlan.findById(metadata.planId),
+      getStripe().subscriptions.retrieve(subscriptionId),
+    ]);
+    if (!plan) throw new Error(`Plan ${metadata.planId} of a paid subscription is missing`);
 
-    await UserSubscription.create({
-      user: metadata.userId,
-      plan: metadata.planId,
-      planName: metadata.planName,
-      amountCents: session.amount_total ?? 0,
-      billing: metadata.billingCycle,
-      startDate: new Date(),
-      expiryDate,
-      autoRenew: true,
-      paymentStatus: "Paid",
-      status: "Active",
-      transactionId: session.payment_intent as string,
-    });
-
-    // Update subscribers count
-    await SubscriptionPlan.findByIdAndUpdate(metadata.planId, {
-      $inc: { subscribersCount: 1 },
+    const sub = await activateSubscription({
+      userId: metadata.userId,
+      plan,
+      target: (metadata.target as SubscriptionTarget) || "individual",
+      churchId: metadata.churchId || undefined,
+      communityId: metadata.communityId || undefined,
+      provider: "stripe",
+      providerSubscriptionId: subscriptionId,
+      transactionId: idOf(session.invoice) || session.id,
+      amountCents: session.amount_total ?? plan.priceCents,
+      expiryDate: getPeriodEnd(subscription) ?? addCycle(new Date(), plan.billingCycle),
+      autoRenew: !subscription.cancel_at_period_end,
+      method: "Card",
     });
 
-    // Record transaction
-    const user = await User.findById(metadata.userId).lean();
-    await PlatformTransaction.create({
-      user: metadata.userId,
-      userName: user?.name ?? "",
-      email: user?.email ?? "",
-      type: "Subscription",
-      amountCents: session.amount_total ?? 0,
-      transactionId: session.payment_intent as string,
-      status: "Completed",
-      description: `${metadata.planName} subscription`,
-    });
-
+    const user = await User.findById(metadata.userId).select("name email").lean();
     queueEmail(
       user?.email,
       subscriptionActivatedEmail({
         name: user?.name ?? "",
-        planName: metadata.planName ?? "Premium",
+        planName: plan.name,
         amountCents: session.amount_total ?? 0,
-        billing: metadata.billingCycle ?? "Monthly",
-        renewsOn: expiryDate,
-        transactionId: (session.payment_intent as string) ?? undefined,
+        billing: plan.billingCycle,
+        renewsOn: sub.expiryDate ?? undefined,
+        transactionId: sub.transactionId || undefined,
       })
     );
   }
@@ -281,13 +283,15 @@ export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) 
     const coins = parseInt(metadata.coins, 10);
     if (isNaN(coins) || coins <= 0) return;
 
-    const purchase = await CoinPurchase.findById(metadata.purchaseId);
-    if (!purchase || purchase.status === "Completed") return;
-
-    await CoinPurchase.findByIdAndUpdate(metadata.purchaseId, {
-      status: "Completed",
-      stripePaymentIntentId: session.payment_intent as string,
-    });
+    // Stripe can send the same event twice at once; only one may add the coins.
+    const purchase = await CoinPurchase.findOneAndUpdate(
+      { _id: metadata.purchaseId, status: { $ne: "Completed" } },
+      {
+        status: "Completed",
+        stripePaymentIntentId: session.payment_intent as string,
+      }
+    );
+    if (!purchase) return;
 
     // Credit coins
     await UserCoins.findOneAndUpdate(
@@ -340,70 +344,252 @@ export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) 
 }
 
 export async function handleSubscriptionDeleted(subscription: Stripe.Subscription) {
-  const subId = subscription.id;
-  const userSub = await UserSubscription.findOne({ transactionId: subId });
-  if (userSub && userSub.status === "Active") {
-    userSub.status = "Cancelled";
-    userSub.autoRenew = false;
-    await userSub.save();
-    const user = await User.findById(userSub.user).select("name email").lean();
-    queueEmail(
-      user?.email,
-      subscriptionCancelledEmail({ name: user?.name ?? "", planName: userSub.planName ?? "Premium" })
-    );
-  }
+  const userSub = await findStripeSubscription(subscription.id, idOf(subscription.customer));
+  if (!userSub || userSub.status !== "Active") return;
+
+  userSub.status = "Cancelled";
+  userSub.autoRenew = false;
+  await userSub.save();
+
+  if (userSub.plan) await changeSubscriberCount(userSub.plan, -1);
+
+  const user = await User.findById(userSub.user).select("name email").lean();
+  queueEmail(
+    user?.email,
+    subscriptionCancelledEmail({ name: user?.name ?? "", planName: userSub.planName ?? "Premium" })
+  );
 }
 
 export async function handleInvoicePaymentSucceeded(invoice: Stripe.Invoice) {
   const inv = invoice as any;
-  const subId =
-    typeof inv.subscription === "string"
-      ? inv.subscription
-      : inv.subscription?.id;
 
+  // The first payment is handled with the checkout.
+  if (inv.billing_reason === "subscription_create") return;
+
+  // Newer API versions moved the subscription into `parent`.
+  const subId = idOf(inv.subscription ?? inv.parent?.subscription_details?.subscription);
   if (!subId) return;
 
-  const userSub = await UserSubscription.findOne({
-    $or: [{ transactionId: subId }, { stripeSubscriptionId: subId }],
+  const userSub = await findStripeSubscription(subId, idOf(inv.customer));
+  if (!userSub || userSub.status === "Superseded") return;
+
+  const periodEnd = getPeriodEnd(await getStripe().subscriptions.retrieve(subId));
+  if (!periodEnd) throw new Error(`Stripe subscription ${subId} has no period end`);
+
+  // Set, not added to, so that a repeated event changes nothing.
+  userSub.expiryDate = periodEnd;
+  userSub.paymentStatus = "Paid";
+  userSub.status = "Active";
+  userSub.autoRenew = !userSub.cancelAtPeriodEnd;
+  await userSub.save();
+
+  await recordSubscriptionPayment({
+    userId: userSub.user.toString(),
+    amountCents: invoice.amount_paid ?? 0,
+    transactionId: String(invoice.id),
+    method: "Card",
+    description: `${userSub.planName || "Subscription"} auto-renewal`,
+  });
+}
+
+/* ─── Subscriptions, whoever bills for them ─── */
+
+/** Stripe sends either an id or the whole object. */
+const idOf = (value: unknown): string =>
+  typeof value === "string" ? value : String((value as { id?: string } | null)?.id ?? "");
+
+function getPeriodEnd(subscription: Stripe.Subscription): Date | null {
+  const raw = subscription as any;
+  const seconds = raw.items?.data?.[0]?.current_period_end ?? raw.current_period_end;
+  return seconds ? new Date(seconds * 1000) : null;
+}
+
+function addCycle(from: Date, billingCycle?: string | null): Date {
+  const date = new Date(from);
+  if (billingCycle === "Yearly") date.setFullYear(date.getFullYear() + 1);
+  else date.setMonth(date.getMonth() + 1);
+  return date;
+}
+
+async function findStripeSubscription(subscriptionId: string, customerId: string) {
+  const known = await UserSubscription.findOne({
+    $or: [
+      { provider: "stripe", providerSubscriptionId: subscriptionId },
+      { transactionId: subscriptionId },
+    ],
+  });
+  if (known || !customerId) return known;
+
+  // Subscriptions bought before the Stripe id was saved had no transaction id.
+  const user = await User.findOne({ stripeCustomerId: customerId }).select("_id").lean();
+  if (!user) return null;
+
+  return UserSubscription.findOneAndUpdate(
+    {
+      user: user._id,
+      status: "Active",
+      provider: { $in: ["", null] },
+      transactionId: { $in: ["", null] },
+    },
+    { provider: "stripe", providerSubscriptionId: subscriptionId },
+    { new: true, sort: { createdAt: -1 } }
+  );
+}
+
+async function changeSubscriberCount(planId: unknown, by: 1 | -1) {
+  await SubscriptionPlan.updateOne(
+    { _id: planId, ...(by < 0 ? { subscribersCount: { $gt: 0 } } : {}) } as any,
+    { $inc: { subscribersCount: by } }
+  );
+}
+
+/** Lets a Stripe subscription run out instead of renewing. */
+export async function stopRenewal(subscriptionId: string) {
+  await getStripe().subscriptions.update(subscriptionId, { cancel_at_period_end: true });
+}
+
+/** Adds a payment to the platform ledger, once per transaction. */
+export async function recordSubscriptionPayment(opts: {
+  userId: string;
+  amountCents: number;
+  transactionId: string;
+  method: string;
+  description: string;
+}) {
+  const { userId, ...payment } = opts;
+  const user = await User.findById(userId).select("name email avatar").lean();
+
+  await PlatformTransaction.updateOne(
+    { type: "Subscription", transactionId: payment.transactionId },
+    {
+      $setOnInsert: {
+        ...payment,
+        user: userId,
+        userName: user?.name ?? "",
+        email: user?.email ?? "",
+        avatar: user?.avatar ?? "",
+        status: "Completed",
+        occurredAt: new Date(),
+      },
+    },
+    { upsert: true }
+  );
+}
+
+/**
+ * Turns a payment that was already verified into an active plan, and ends the
+ * plan it replaces. Safe to repeat for the same purchase.
+ */
+export async function activateSubscription(opts: {
+  userId: string;
+  plan: { _id: unknown; name: string; billingCycle?: string | null };
+  target: SubscriptionTarget;
+  churchId?: string;
+  communityId?: string;
+  provider: Exclude<SubscriptionProvider, "">;
+  providerSubscriptionId: string;
+  transactionId: string;
+  amountCents: number;
+  expiryDate: Date;
+  autoRenew: boolean;
+  method: string;
+}) {
+  const { userId, plan, target, provider, providerSubscriptionId } = opts;
+  const church = target === "church" ? opts.churchId ?? null : null;
+  const community = target === "community" ? opts.communityId ?? null : null;
+  const purchase = { provider, providerSubscriptionId };
+
+  const known = await UserSubscription.findOne(purchase);
+  if (
+    known &&
+    (known.user.toString() !== userId ||
+      known.target !== target ||
+      (known.church?.toString() ?? null) !== church ||
+      (known.community?.toString() ?? null) !== community)
+  ) {
+    const err = new Error("This purchase is already used for another subscription");
+    (err as any).statusCode = 409;
+    throw err;
+  }
+
+  const wasActive = known?.status === "Active";
+  const previousPlan = known?.plan?.toString();
+
+  const sub = await UserSubscription.findOneAndUpdate(
+    // The owner is part of the search, so a race with another account fails on
+    // the unique index instead of taking the purchase over.
+    { ...purchase, user: userId },
+    {
+      $set: {
+        target,
+        church,
+        community,
+        plan: plan._id,
+        planName: plan.name,
+        amountCents: opts.amountCents,
+        billing: plan.billingCycle || "Monthly",
+        expiryDate: opts.expiryDate,
+        autoRenew: opts.autoRenew,
+        cancelAtPeriodEnd: !opts.autoRenew,
+        paymentStatus: "Paid",
+        status: "Active",
+        transactionId: opts.transactionId,
+      },
+      $setOnInsert: { startDate: new Date() },
+    } as any,
+    { upsert: true, new: true }
+  );
+
+  if (!wasActive) {
+    await changeSubscriberCount(plan._id, 1);
+  } else if (previousPlan && previousPlan !== String(plan._id)) {
+    await changeSubscriberCount(previousPlan, -1);
+    await changeSubscriberCount(plan._id, 1);
+  }
+
+  const replaced = await UserSubscription.find({
+    _id: { $ne: sub._id },
+    status: "Active",
+    target,
+    ...(church ? { church } : community ? { community } : { user: userId }),
   });
 
-  if (userSub) {
-    const newExpiry = new Date(userSub.expiryDate || new Date());
-    if (userSub.billing === "Yearly") {
-      newExpiry.setFullYear(newExpiry.getFullYear() + 1);
-    } else {
-      newExpiry.setMonth(newExpiry.getMonth() + 1);
+  for (const old of replaced) {
+    // Otherwise both plans would keep being charged.
+    if (old.provider === "stripe" && old.providerSubscriptionId) {
+      try {
+        await getStripe().subscriptions.cancel(old.providerSubscriptionId);
+      } catch (err: any) {
+        console.error(
+          `[stripe] Could not cancel replaced subscription ${old.providerSubscriptionId}:`,
+          err?.message
+        );
+      }
     }
-
-    userSub.expiryDate = newExpiry;
-    userSub.paymentStatus = "Paid";
-    userSub.status = "Active";
-    userSub.autoRenew = true;
-    await userSub.save();
-
-    const user = await User.findById(userSub.user).select("name email").lean();
-    await PlatformTransaction.create({
-      user: userSub.user,
-      userName: user?.name ?? "",
-      email: user?.email ?? "",
-      type: "Subscription",
-      amountCents: invoice.amount_paid ?? 0,
-      transactionId: (inv.payment_intent as string) || invoice.id,
-      status: "Completed",
-      description: `${userSub.planName || "Subscription"} auto-renewal`,
-    });
+    old.status = "Superseded";
+    old.autoRenew = false;
+    await old.save();
+    if (old.plan) await changeSubscriberCount(old.plan, -1);
   }
+
+  await recordSubscriptionPayment({
+    userId,
+    amountCents: opts.amountCents,
+    transactionId: opts.transactionId,
+    method: opts.method,
+    description: `${plan.name} subscription`,
+  });
+
+  return sub;
 }
 
 /* ─── User Queries ─── */
 
 export async function getUserSubscription(userId: string) {
-  const sub = await UserSubscription.findOne({ user: userId, status: "Active" })
+  return UserSubscription.findOne({ user: userId, ...activeSubscriptionFilter() })
     .populate("plan")
     .sort({ createdAt: -1 })
     .lean();
-
-  return sub || null;
 }
 
 export async function getUserCoins(userId: string) {
@@ -496,36 +682,4 @@ export async function getCoinsPackages() {
     stripeProductId: p.stripeProductId,
     stripePriceId: p.stripePriceId,
   }));
-}
-
-export async function cancelSubscription(userId: string) {
-  const sub = await UserSubscription.findOne({ user: userId, status: "Active" });
-  if (!sub) {
-    const err = new Error("No active subscription found");
-    (err as any).statusCode = 404;
-    throw err;
-  }
-
-  const stripe = getStripe();
-
-  // Cancel at Stripe if we have a subscription ID
-  if (sub.transactionId) {
-    try {
-      await stripe.subscriptions.cancel(sub.transactionId);
-    } catch {
-      // subscription may already be cancelled
-    }
-  }
-
-  sub.status = "Cancelled";
-  sub.autoRenew = false;
-  await sub.save();
-
-  const user = await User.findById(userId).select("name email").lean();
-  queueEmail(
-    user?.email,
-    subscriptionCancelledEmail({ name: user?.name ?? "", planName: sub.planName ?? "Premium" })
-  );
-
-  return { message: "Subscription cancelled" };
 }

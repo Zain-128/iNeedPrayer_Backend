@@ -89,8 +89,6 @@ Copy `.env.example` → `.env`.
 | `JWT_ACCESS_EXPIRES_IN` | No | Access token TTL |
 | `JWT_REFRESH_EXPIRES_IN` | No | Refresh token TTL |
 | `JWT_REFRESH_SECRET` | No | Defaults to `JWT_SECRET` |
-| `PASSWORD_RESET_CODE` | No | Dev reset code (default `1234`) |
-| `CHURCH_VERIFY_CODE` | No | Dev church OTP (default `12345`) |
 | `ALLOWED_ORIGINS` | No | CORS comma-list; omit = `*` |
 | `PUBLIC_BASE_URL` | No | Absolute URL prefix for local uploads |
 | `GOOGLE_TRANSLATE_API_KEY` | No* | Post auto-translation |
@@ -124,7 +122,7 @@ Same JWT via handshake:
 
 ```js
 io("https://api.example.com", {
-  auth: { token: "<JWT>" },
+  auth: { token: "<JWT>" }
 });
 ```
 
@@ -258,7 +256,7 @@ Create account.
 }
 ```
 
-> Dev stub — no email sent yet. Use `PASSWORD_RESET_CODE` from env.
+Codes are only sent by email or SMS. There is no fixed code.
 
 ---
 
@@ -1041,12 +1039,10 @@ Churches user does not own/follow.
 ```json
 {
   "church": { "...": "Church object" },
-  "verificationRequired": true,
-  "devVerificationCode": "48291"
+  "verificationRequired": true
 }
 ```
 
-`devVerificationCode` only in development.
 
 ---
 
@@ -1092,7 +1088,6 @@ Toggle follow.
 
 Resend OTP. Owner/admin only.
 
-**Success `200`:** includes `devVerificationCode` in dev.
 
 ---
 
@@ -1100,7 +1095,7 @@ Resend OTP. Owner/admin only.
 
 **Body:** `{ "code": "12345" }`
 
-Dev stub: `CHURCH_VERIFY_CODE=12345` in env.
+Codes are only sent by email or SMS. There is no fixed code.
 
 **Success `200`**
 
@@ -1484,7 +1479,7 @@ import { io } from "socket.io-client";
 
 const socket = io("https://your-api.com", {
   auth: { token: "<JWT access token>" },
-  transports: ["websocket", "polling"],
+  transports: ["websocket", "polling"]
 });
 ```
 

@@ -88,6 +88,7 @@ router.post("/:id/events", protect, churchesController.createEvent);
 router.get("/:id/events/:eventId", optionalAuth, churchesController.getEvent);
 router.patch("/:id/events/:eventId", protect, churchesController.updateEvent);
 router.delete("/:id/events/:eventId", protect, churchesController.deleteEvent);
+router.put("/:id/events/:eventId/rsvp", protect, churchesController.rsvpEvent);
 
 // --- Church Live Stream Settings ---
 router.get("/:id/live-settings", protect, churchesController.getLiveSettings);

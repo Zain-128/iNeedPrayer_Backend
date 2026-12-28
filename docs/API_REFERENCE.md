@@ -162,7 +162,7 @@ Liveness check.
 ### POST /api/auth/reset-password 🌐
 
 **Body:** `{ "email", "code", "password" }`  
-Uses fixed dev code from `PASSWORD_RESET_CODE` env (default `1234`) until email OTP is wired.
+Codes are only sent by email or SMS. There is no fixed code.
 
 ---
 

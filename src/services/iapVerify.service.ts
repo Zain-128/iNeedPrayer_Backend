@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
+import jwt from "jsonwebtoken";
 
 function getAppleBundleId(): string {
   return (
@@ -65,14 +66,82 @@ export function computeReceiptHash(receiptOrToken: string): string {
   return crypto.createHash("sha256").update(receiptOrToken.trim()).digest("hex");
 }
 
-function decodeAppleJwsUnsafe(signedPayload: string): any {
-  const parts = signedPayload.split(".");
-  const payloadPart = parts[1] || parts[0];
-  try {
-    return JSON.parse(Buffer.from(payloadPart, "base64url").toString("utf-8"));
-  } catch {
-    return JSON.parse(Buffer.from(payloadPart, "base64").toString("utf-8"));
+/** SHA-256 of "Apple Root CA - G3" (apple.com/certificateauthority). */
+const APPLE_ROOT_FINGERPRINT =
+  "63:34:3A:BF:B8:9A:6A:03:EB:B5:7E:9B:3F:5F:A7:BE:7C:4F:5C:75:6F:30:17:B3:A8:C4:88:C3:65:3E:91:79";
+
+// The marks Apple puts in the certificates it signs App Store data with
+// (1.2.840.113635.100.6.11.1 and 1.2.840.113635.100.6.2.1), DER encoded.
+const APPLE_LEAF_OID = Buffer.from("060a2a864886f76364060b01", "hex");
+const APPLE_INTERMEDIATE_OID = Buffer.from("060a2a864886f76364060201", "hex");
+
+/**
+ * Returns the payload of data signed by the App Store. Throws unless its
+ * certificates lead to Apple's root and the signature matches.
+ */
+export function verifyAppleJws(jws: string): any {
+  const fail = (reason: string) => {
+    const err = new Error(`Invalid Apple signature: ${reason}`);
+    (err as Error & { statusCode?: number }).statusCode = 400;
+    return err;
+  };
+
+  const decoded = jwt.decode(jws, { complete: true });
+  const x5c = (decoded?.header as { x5c?: unknown } | undefined)?.x5c;
+
+  if (!decoded || decoded.header.alg !== "ES256" || !Array.isArray(x5c) || x5c.length !== 3) {
+    throw fail("unexpected format");
   }
+
+  let certificates: crypto.X509Certificate[];
+  try {
+    certificates = x5c.map((item) => new crypto.X509Certificate(Buffer.from(String(item), "base64")));
+  } catch {
+    throw fail("unreadable certificates");
+  }
+  const [leaf, intermediate, root] = certificates;
+
+  if (root.fingerprint256 !== APPLE_ROOT_FINGERPRINT) throw fail("unknown root");
+  if (
+    !intermediate.ca ||
+    !intermediate.checkIssued(root) ||
+    !intermediate.verify(root.publicKey) ||
+    !leaf.checkIssued(intermediate) ||
+    !leaf.verify(intermediate.publicKey)
+  ) {
+    throw fail("broken certificate chain");
+  }
+  if (!leaf.raw.includes(APPLE_LEAF_OID) || !intermediate.raw.includes(APPLE_INTERMEDIATE_OID)) {
+    throw fail("certificate is not for the App Store");
+  }
+
+  let payload: any;
+  try {
+    payload = jwt.verify(jws, leaf.publicKey, { algorithms: ["ES256"] });
+  } catch {
+    throw fail("signature does not match");
+  }
+
+  // A purchase can be delivered long after it was signed.
+  const signedAt = Number(payload?.signedDate) || Date.now();
+  for (const certificate of certificates) {
+    if (signedAt < Date.parse(certificate.validFrom) || signedAt > Date.parse(certificate.validTo)) {
+      throw fail("certificate was not valid at the time");
+    }
+  }
+
+  return payload;
+}
+
+/** A transaction signed by Apple that belongs to this app. */
+export function verifyAppleTransaction(jws: string): any {
+  const transaction = verifyAppleJws(jws);
+  if (transaction?.bundleId !== getAppleBundleId()) {
+    const err = new Error("Purchase belongs to another app");
+    (err as Error & { statusCode?: number }).statusCode = 400;
+    throw err;
+  }
+  return transaction;
 }
 
 function looksLikeAppleJws(value: string): boolean {
@@ -86,6 +155,24 @@ export interface VerifyReceiptResult {
   raw?: any;
   productId?: string;
   transactionId?: string;
+}
+
+export interface VerifySubscriptionResult extends VerifyReceiptResult {
+  /** Stays the same for every renewal: Apple's original id, Google's token. */
+  subscriptionId?: string;
+  expiresAt?: Date;
+  autoRenew?: boolean;
+}
+
+/**
+ * Lets a developer try purchases without the stores. It has to be asked for, so
+ * a server that merely forgot NODE_ENV or its keys never accepts a fake receipt.
+ */
+function allowUnverifiedPurchases(): boolean {
+  return (
+    process.env.IAP_ALLOW_UNVERIFIED === "true" &&
+    process.env.NODE_ENV !== "production"
+  );
 }
 
 /**
@@ -102,26 +189,26 @@ export async function verifyAppleReceipt(
 
   if (looksLikeAppleJws(trimmed)) {
     try {
-      const decoded = decodeAppleJwsUnsafe(trimmed);
-      const sku =
-        decoded?.productId ??
-        decoded?.productID ??
-        decoded?.signedTransactionInfo?.productId;
-      const transactionId = decoded?.transactionId ?? decoded?.originalTransactionId ?? "";
+      const transaction = verifyAppleTransaction(trimmed);
 
-      if (expectedProductId && sku && String(sku) !== String(expectedProductId)) {
+      if (!transaction.transactionId || !transaction.productId) {
+        return { valid: false, reason: "Not a purchase" };
+      }
+      if (transaction.revocationDate) {
+        return { valid: false, reason: "Purchase was refunded" };
+      }
+      if (expectedProductId && transaction.productId !== expectedProductId) {
         return {
           valid: false,
-          reason: `productId mismatch: received=${sku}, expected=${expectedProductId}`,
-          raw: decoded,
+          reason: `productId mismatch: received=${transaction.productId}, expected=${expectedProductId}`,
         };
       }
 
       return {
         valid: true,
-        productId: sku || expectedProductId,
-        transactionId: String(transactionId),
-        raw: decoded,
+        productId: transaction.productId,
+        transactionId: String(transaction.transactionId),
+        raw: transaction,
       };
     } catch (err: any) {
       return { valid: false, reason: err?.message || "Invalid Apple JWS payload" };
@@ -130,11 +217,8 @@ export async function verifyAppleReceipt(
 
   const sharedSecret = process.env.APPLE_SHARED_SECRET;
   if (!sharedSecret) {
-    if (process.env.NODE_ENV === "production") {
-      return {
-        valid: false,
-        reason: "APPLE_SHARED_SECRET is not configured (required in production)",
-      };
+    if (!allowUnverifiedPurchases()) {
+      return { valid: false, reason: "APPLE_SHARED_SECRET is not configured" };
     }
     return {
       valid: true,
@@ -170,15 +254,29 @@ export async function verifyAppleReceipt(
       return { valid: false, reason: `Apple status=${data?.status}`, raw: data };
     }
 
-    if (expectedProductId) {
-      const inApp = data?.receipt?.in_app || data?.latest_receipt_info || [];
-      const match = inApp.some((p: any) => p.product_id === expectedProductId);
-      if (!match) {
-        return { valid: false, reason: "productId mismatch in receipt", raw: data };
-      }
+    if (data?.receipt?.bundle_id !== getAppleBundleId()) {
+      return { valid: false, reason: "Purchase belongs to another app" };
     }
 
-    return { valid: true, raw: data, productId: expectedProductId };
+    // One receipt lists every purchase, the newest of this product is meant.
+    const purchases: any[] = [
+      ...(data?.latest_receipt_info ?? []),
+      ...(data?.receipt?.in_app ?? []),
+    ]
+      .filter((p) => !p.cancellation_date_ms)
+      .filter((p) => !expectedProductId || p.product_id === expectedProductId)
+      .sort((a, b) => Number(b.purchase_date_ms) - Number(a.purchase_date_ms));
+
+    if (!purchases[0]?.transaction_id) {
+      return { valid: false, reason: "productId mismatch in receipt" };
+    }
+
+    return {
+      valid: true,
+      raw: purchases[0],
+      productId: purchases[0].product_id,
+      transactionId: String(purchases[0].transaction_id),
+    };
   } catch (err: any) {
     return { valid: false, reason: err?.message || "Apple verify failed" };
   }
@@ -317,12 +415,8 @@ export async function verifyGooglePurchase(
   const serviceAccount = loadGoogleServiceAccount();
 
   if (!serviceAccount) {
-    if (process.env.NODE_ENV === "production") {
-      return {
-        valid: false,
-        reason:
-          "Google Play service account (GOOGLE_SERVICE_ACCOUNT_JSON) is not configured (required in production)",
-      };
+    if (!allowUnverifiedPurchases()) {
+      return { valid: false, reason: "Google Play service account is not configured" };
     }
     return {
       valid: true,
@@ -369,6 +463,99 @@ export async function verifyGooglePurchase(
   } catch (err: any) {
     return { valid: false, reason: err?.message || "Google verify failed" };
   }
+}
+
+/** Verifies a StoreKit 2 subscription purchase. */
+export async function verifyAppleSubscription(
+  jws: string,
+  expectedProductId: string
+): Promise<VerifySubscriptionResult> {
+  if (!looksLikeAppleJws(jws)) {
+    if (allowUnverifiedPurchases()) return unverifiedSubscription(jws, expectedProductId);
+    return { valid: false, reason: "A signed StoreKit 2 transaction is required" };
+  }
+
+  const result = await verifyAppleReceipt(jws, expectedProductId);
+  if (!result.valid) return result;
+
+  const expiresAt = new Date(Number(result.raw?.expiresDate));
+  if (Number.isNaN(expiresAt.getTime())) return { valid: false, reason: "Not a subscription" };
+  if (expiresAt <= new Date()) return { valid: false, reason: "Subscription has expired" };
+
+  return {
+    ...result,
+    subscriptionId: String(result.raw.originalTransactionId ?? result.transactionId),
+    expiresAt,
+    autoRenew: true,
+  };
+}
+
+const GOOGLE_ENTITLED_STATES = [
+  "SUBSCRIPTION_STATE_ACTIVE",
+  "SUBSCRIPTION_STATE_IN_GRACE_PERIOD",
+  // Cancelled, but paid until the expiry date.
+  "SUBSCRIPTION_STATE_CANCELED",
+];
+
+/** Asks Google Play for the current state of a subscription. */
+export async function verifyGoogleSubscription(
+  expectedProductId: string,
+  purchaseToken: string
+): Promise<VerifySubscriptionResult> {
+  const serviceAccount = loadGoogleServiceAccount();
+  if (!serviceAccount) {
+    if (allowUnverifiedPurchases()) {
+      return unverifiedSubscription(purchaseToken, expectedProductId);
+    }
+    return { valid: false, reason: "Google Play service account is not configured" };
+  }
+
+  const accessToken = await getGoogleAccessToken(serviceAccount);
+  const res = await fetch(
+    `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(
+      getGooglePlayPackageName()
+    )}/purchases/subscriptionsv2/tokens/${encodeURIComponent(purchaseToken)}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  const data = (await res.json()) as any;
+
+  if (!res.ok) {
+    // Not an answer about the subscription, so a webhook should try again.
+    if (res.status >= 500 || res.status === 401 || res.status === 403 || res.status === 429) {
+      throw new Error(`Google Play is unavailable (HTTP ${res.status})`);
+    }
+    return { valid: false, reason: `Google HTTP ${res.status}: ${data?.error?.message || ""}` };
+  }
+
+  const item = (data?.lineItems ?? []).find((line: any) => line.productId === expectedProductId);
+  if (!item) return { valid: false, reason: "productId mismatch", raw: data };
+
+  const expiresAt = new Date(item.expiryTime);
+  const result = {
+    raw: data,
+    productId: item.productId as string,
+    transactionId: String(data.latestOrderId ?? item.latestSuccessfulOrderId ?? purchaseToken),
+    subscriptionId: purchaseToken,
+    expiresAt,
+    autoRenew: Boolean(item.autoRenewingPlan?.autoRenewEnabled),
+  };
+
+  if (!GOOGLE_ENTITLED_STATES.includes(data.subscriptionState) || !(expiresAt > new Date())) {
+    return { ...result, valid: false, reason: `state=${data.subscriptionState}` };
+  }
+  return { ...result, valid: true };
+}
+
+function unverifiedSubscription(token: string, productId: string): VerifySubscriptionResult {
+  return {
+    valid: true,
+    reason: "verification-disabled-non-production",
+    productId,
+    transactionId: computeReceiptHash(token),
+    subscriptionId: computeReceiptHash(token),
+    expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+    autoRenew: true,
+  };
 }
 
 /**

@@ -139,7 +139,7 @@ export async function getUserLedger(userId: string, limit = 40) {
   }));
 }
 
-async function assertEntityManager(
+export async function assertEntityManager(
   scope: "group" | "church",
   entityId: string,
   userId: string
@@ -638,16 +638,6 @@ export async function verifyAndProcessIapPurchase(opts: {
     throw httpError("productId is required", 400);
   }
 
-  const receiptHash = computeReceiptHash(receiptOrToken);
-
-  // Check anti-replay / duplicate processing
-  const existingReceipt = await IapReceipt.findOne({
-    receiptOrTokenHash: receiptHash,
-  });
-  if (existingReceipt) {
-    throw httpError("This purchase was already processed", 400);
-  }
-
   const cleanSku = productId.trim();
   const matchedPkg = matchCoinPackage(cleanSku);
 
@@ -671,6 +661,37 @@ export async function verifyAndProcessIapPurchase(opts: {
     );
   }
 
+  // Apple signs the same transaction anew each time it is delivered, so the
+  // receipt text differs while the transaction stays the same.
+  const transactionId = verifyResult.transactionId || receiptOrToken;
+  const receiptHash = computeReceiptHash(
+    platform === "ios" ? `ios:${transactionId}` : receiptOrToken
+  );
+
+  const existingReceipt = await IapReceipt.findOne({
+    $or: [
+      { receiptOrTokenHash: { $in: [receiptHash, computeReceiptHash(receiptOrToken)] } },
+      { platform, transactionId },
+    ],
+  });
+  if (existingReceipt) {
+    if (existingReceipt.user.toString() !== userId) {
+      throw httpError("This purchase was already processed", 409);
+    }
+
+    // The app asks again when it could not finish the purchase the first time.
+    const wallet = await UserCoins.findOne({ user: userId }).lean();
+    return {
+      ok: true as const,
+      message: "This purchase was already added to your wallet",
+      coinsAdded: 0,
+      baseCoins: 0,
+      bonusCoins: 0,
+      balanceCoins: wallet?.balance ?? 0,
+      transactionId,
+    };
+  }
+
   const effectiveProductId =
     platform === "android" ? matchedPkg.googlePlayProductId : matchedPkg.appStoreProductId;
 
@@ -680,7 +701,7 @@ export async function verifyAndProcessIapPurchase(opts: {
     platform,
     productId: effectiveProductId,
     receiptOrTokenHash: receiptHash,
-    transactionId: opts.transactionId || verifyResult.transactionId || "",
+    transactionId,
     coins: matchedPkg.coins,
     priceCents: matchedPkg.priceCents,
     rawResponse: verifyResult.raw ?? null,
@@ -730,7 +751,7 @@ export async function verifyAndProcessIapPurchase(opts: {
     amountCents: matchedPkg.priceCents,
     coins: matchedPkg.coins,
     method: platform === "ios" ? "IAP (Apple)" : "IAP (Google)",
-    transactionId: opts.transactionId || verifyResult.transactionId || ledgerId,
+    transactionId,
     status: "Completed",
     description: `IAP Purchase: ${matchedPkg.label}${bonusLabel} (${matchedPkg.coins} Coins total)`,
     metadata: {
@@ -758,7 +779,7 @@ export async function verifyAndProcessIapPurchase(opts: {
           coins: matchedPkg.coins,
           amountCents: matchedPkg.priceCents,
           label: `${matchedPkg.label}${bonusLabel}`,
-          transactionId: opts.transactionId || verifyResult.transactionId || ledgerId,
+          transactionId,
         })
       );
     } catch {

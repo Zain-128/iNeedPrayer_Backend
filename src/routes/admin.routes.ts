@@ -94,11 +94,18 @@ router.post("/subscriptions", admin.createSubscription);
 router.put("/subscriptions/:id", admin.updateSubscription);
 router.post("/subscriptions/:id/cancel", admin.cancelSubscription);
 
-// Other monetization stubs
-router.get("/donations", admin.monetizationStub);
-router.get("/wallet/transactions", admin.monetizationStub);
-router.get("/wallet/summary", admin.monetizationStub);
-router.get("/withdrawals", admin.monetizationStub);
-router.get("/transactions", admin.monetizationStub);
+// Monetization - Donations, wallet, withdrawals, transactions
+router.get("/donations", admin.listDonations);
+router.post("/donations", admin.createDonation);
+router.get("/donations/:id", admin.getDonation);
+router.get("/wallet/transactions", admin.listWalletTransactions);
+router.get("/wallet/summary", admin.walletSummary);
+router.get("/withdrawals", admin.listWithdrawals);
+router.post("/withdrawals", admin.createWithdrawal);
+router.get("/withdrawals/:id", admin.getWithdrawal);
+router.post("/withdrawals/:id/approve", admin.approveWithdrawal);
+router.post("/withdrawals/:id/reject", admin.rejectWithdrawal);
+router.get("/transactions", admin.listTransactions);
+router.get("/transactions/:id", admin.getTransaction);
 
 export default router;

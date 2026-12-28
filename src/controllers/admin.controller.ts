@@ -674,12 +674,45 @@ export const subscriptionStats = async (_req: AuthRequest, res: Response) => {
   }
 };
 
-// Remaining Monetization stubs (donations, withdrawals, etc.)
-export const monetizationStub = async (_req: AuthRequest, res: Response) => {
-  return res.json({
-    data: [],
-    meta: { page: 1, limit: 20, total: 0, totalPages: 1 },
-    stats: {},
-    message: "Monetization module not connected yet",
-  });
-};
+// ── Monetization: Donations, wallet, withdrawals, ledger ──
+type AdminAction = (req: AuthRequest) => Promise<unknown>;
+
+const respond =
+  (action: AdminAction, status = 200) =>
+  async (req: AuthRequest, res: Response) => {
+    try {
+      return res.status(status).json(await action(req));
+    } catch (err) {
+      return handle(res, err);
+    }
+  };
+
+const idOf = (req: AuthRequest) => paramStr(req.params.id);
+
+export const listDonations = respond((req) => adminMonetization.listDonations(q(req)));
+export const getDonation = respond((req) => adminMonetization.getDonation(idOf(req)));
+export const createDonation = respond(
+  (req) => adminMonetization.createDonation(req.body ?? {}),
+  201
+);
+
+export const walletSummary = respond(() => adminMonetization.getWalletSummary());
+export const listWalletTransactions = respond((req) =>
+  adminMonetization.listWalletTransactions(q(req))
+);
+
+export const listWithdrawals = respond((req) => adminMonetization.listWithdrawals(q(req)));
+export const getWithdrawal = respond((req) => adminMonetization.getWithdrawal(idOf(req)));
+export const createWithdrawal = respond(
+  (req) => adminMonetization.createWithdrawal(req.body ?? {}),
+  201
+);
+export const approveWithdrawal = respond((req) =>
+  adminMonetization.approveWithdrawal(idOf(req), req.userId)
+);
+export const rejectWithdrawal = respond((req) =>
+  adminMonetization.rejectWithdrawal(idOf(req), req.body ?? {}, req.userId)
+);
+
+export const listTransactions = respond((req) => adminMonetization.listTransactions(q(req)));
+export const getTransaction = respond((req) => adminMonetization.getTransaction(idOf(req)));

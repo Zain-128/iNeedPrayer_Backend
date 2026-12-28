@@ -16,9 +16,6 @@ export const JWT_REFRESH_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN || "7d"
 export const JWT_REFRESH_SECRET =
   process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET || "your-secret-key-change-in-production";
 
-/** Dev-style fixed reset code. Only accepted while SMTP is not configured. */
-export const PASSWORD_RESET_CODE = process.env.PASSWORD_RESET_CODE ?? "1234";
-
 /** SMTP (transactional + campaign email). When host/user/pass are set, real emails are sent. */
 export const SMTP_HOST = (process.env.SMTP_HOST ?? "").trim();
 export const SMTP_PORT = Number(process.env.SMTP_PORT || 465);
@@ -44,9 +41,6 @@ export function isSmtpConfigured(): boolean {
 }
 
 /** Comma-separated origins for CORS; if unset, allows any origin (fine for mobile + Bearer auth). */
-/** Church verification stub (UI flow only until email/OTP is wired). */
-export const CHURCH_VERIFY_CODE = process.env.CHURCH_VERIFY_CODE ?? "12345";
-
 export const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
   ? process.env.ALLOWED_ORIGINS.split(",")
       .map((s) => s.trim())

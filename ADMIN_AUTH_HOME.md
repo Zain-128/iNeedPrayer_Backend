@@ -102,7 +102,7 @@ Authorization: Bearer <token>
 }
 ```
 
-Reset code: `PASSWORD_RESET_CODE` (default `1234`)
+Codes are only sent by email or SMS. There is no fixed code.
 
 ---
 

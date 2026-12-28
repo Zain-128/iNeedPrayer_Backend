@@ -67,6 +67,22 @@ export const forgotPassword = async (req: Request, res: Response) => {
   }
 };
 
+export const verifyResetCode = async (req: Request, res: Response) => {
+  try {
+    const { email, code } = req.body ?? {};
+    if (!email || typeof email !== "string" || code === undefined || code === null) {
+      return res.status(400).json({ message: "Please provide email and code" });
+    }
+    await authService.verifyResetCode(email, String(code));
+    return res.status(200).json({ message: "Code is valid" });
+  } catch (err) {
+    const e = err as Error & { statusCode?: number };
+    return res
+      .status(e.statusCode ?? 500)
+      .json({ message: e.message ?? "Failed to verify code" });
+  }
+};
+
 export const resetPassword = async (req: Request, res: Response) => {
   try {
     const { email, code, password } = req.body;

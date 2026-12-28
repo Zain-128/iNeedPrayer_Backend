@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import {
   verifySmtp,
   getRecentEmailLogs,
@@ -20,6 +20,15 @@ import {
 
 const router = Router();
 
+/** These send messages or show who got them, so they need TEST_SECRET everywhere. */
+const requireTestSecret: RequestHandler = (req, res, next) => {
+  const secret = process.env.TEST_SECRET;
+  if (!secret || req.headers["x-test-secret"] !== secret) {
+    return res.status(403).json({ success: false, message: "Forbidden. Provide a valid x-test-secret header." });
+  }
+  return next();
+};
+
 router.get("/", (_req, res) => {
   res.json({ ok: true, message: "test route" });
 });
@@ -32,7 +41,7 @@ router.get("/ping", (_req, res) => {
  * Diagnostic endpoint: checks SMTP connectivity, host, user, queue size, circuit breaker state, and recent logs.
  * Safe to call; does not send any emails.
  */
-router.get("/smtp-status", async (_req, res) => {
+router.get("/smtp-status", requireTestSecret, async (_req, res) => {
   const smtpCheck = await verifySmtp();
   res.json({
     configured: isSmtpConfigured(),
@@ -53,7 +62,7 @@ router.get("/smtp-status", async (_req, res) => {
 /**
  * Reset circuit breaker endpoint: allows manual reset if the breaker was tripped.
  */
-router.post("/reset-circuit-breaker", (_req, res) => {
+router.post("/reset-circuit-breaker", requireTestSecret, (_req, res) => {
   resetCircuitBreaker();
   res.json({ success: true, message: "Email circuit breaker has been reset.", circuitBreaker: getCircuitBreakerState() });
 });
@@ -61,13 +70,7 @@ router.post("/reset-circuit-breaker", (_req, res) => {
 /**
  * Safe test send endpoint: sends a single verification test email to a given recipient.
  */
-router.post("/send-test-email", async (req, res) => {
-  // Protect in production from automated crawlers / spam abuse
-  const secret = (req.headers["x-test-secret"] || req.query.secret || req.body?.secret);
-  if (process.env.NODE_ENV === "production" && (!process.env.TEST_SECRET || secret !== process.env.TEST_SECRET)) {
-    return res.status(403).json({ success: false, message: "Forbidden in production. Provide valid x-test-secret header." });
-  }
-
+router.post("/send-test-email", requireTestSecret, async (req, res) => {
   const { email } = req.body ?? {};
   if (!email || typeof email !== "string") {
     return res.status(400).json({ success: false, message: "Please provide a valid recipient email." });
@@ -114,12 +117,7 @@ router.post("/send-test-email", async (req, res) => {
 /**
  * Safe test SMS send endpoint.
  */
-router.post("/send-test-sms", async (req, res) => {
-  const secret = (req.headers["x-test-secret"] || req.query.secret || req.body?.secret);
-  if (process.env.NODE_ENV === "production" && (!process.env.TEST_SECRET || secret !== process.env.TEST_SECRET)) {
-    return res.status(403).json({ success: false, message: "Forbidden in production. Provide valid x-test-secret header." });
-  }
-
+router.post("/send-test-sms", requireTestSecret, async (req, res) => {
   const { phone, message } = req.body ?? {};
   if (!phone || typeof phone !== "string") {
     return res.status(400).json({ success: false, message: "Please provide a valid recipient phone number." });

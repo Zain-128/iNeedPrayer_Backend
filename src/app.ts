@@ -108,8 +108,9 @@ app.post("/api/webhooks/apple", async (req, res) => {
     const result = await subscriptionService.handleAppleServerNotification(req.body);
     return res.json(result);
   } catch (err: any) {
-    console.warn("[AppleWebhook] Error:", err?.message);
-    return res.status(200).json({ received: true });
+    // Anything but 200 makes the store send the notification again.
+    console.error("[AppleWebhook] Error:", err?.message);
+    return res.status(err?.statusCode ?? 500).json({ received: false });
   }
 });
 
@@ -119,8 +120,9 @@ app.post("/api/webhooks/google", async (req, res) => {
     const result = await subscriptionService.handleGoogleServerNotification(req.body);
     return res.json(result);
   } catch (err: any) {
-    console.warn("[GoogleWebhook] Error:", err?.message);
-    return res.status(200).json({ received: true });
+    // Anything but 200 makes the store send the notification again.
+    console.error("[GoogleWebhook] Error:", err?.message);
+    return res.status(err?.statusCode ?? 500).json({ received: false });
   }
 });
 app.use(
@@ -178,6 +180,16 @@ app.use("/api/translate", translateRoutes);
 app.use("/translate", translateRoutes);
 app.use("/api", translateRoutes);
 app.use("/api", socialRoutes);
+
+// Where Stripe sends the browser back to. The app checks the result by itself.
+const sendReturnPage = (title: string) => (_req: express.Request, res: express.Response) => {
+  res.type("html").send(
+    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="font-family:sans-serif;text-align:center;padding:64px 24px"><h1>${title}</h1><p>You can close this page and return to the I Need Prayer app.</p></body>`
+  );
+};
+app.get(["/coins/success", "/subscription/success"], sendReturnPage("Payment received"));
+app.get("/payment-success", sendReturnPage("Card saved"));
+app.get(["/coins/cancel", "/subscription/cancel", "/payment-cancel"], sendReturnPage("Payment cancelled"));
 
 app.get("/health", (_req, res) => {
   res.json({ status: "ok" });

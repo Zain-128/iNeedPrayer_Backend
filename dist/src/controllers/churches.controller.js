@@ -681,7 +681,7 @@ export const listEvents = async (req, res) => {
         const status = typeof req.query.status === "string" ? req.query.status : undefined;
         const limit = req.query.limit ? parseInt(String(req.query.limit), 10) : undefined;
         const page = req.query.page ? parseInt(String(req.query.page), 10) : undefined;
-        const result = await churchesService.listChurchEvents(churchId, { filter, status, limit, page });
+        const result = await churchesService.listChurchEvents(churchId, { filter, status, limit, page }, req.userId);
         return res.json(result);
     }
     catch (err) {
@@ -695,7 +695,7 @@ export const getEvent = async (req, res) => {
         const eventId = paramStr(req.params.eventId);
         if (!mongoose.isValidObjectId(churchId) || !mongoose.isValidObjectId(eventId))
             return invalidId(res);
-        const result = await churchesService.getChurchEvent(churchId, eventId);
+        const result = await churchesService.getChurchEvent(churchId, eventId, req.userId);
         return res.json(result);
     }
     catch (err) {
@@ -727,6 +727,22 @@ export const updateEvent = async (req, res) => {
         if (!mongoose.isValidObjectId(churchId) || !mongoose.isValidObjectId(eventId))
             return invalidId(res);
         const result = await churchesService.updateChurchEvent(churchId, eventId, req.userId, req.body ?? {});
+        return res.json(result);
+    }
+    catch (err) {
+        const e = err;
+        return res.status(e.statusCode ?? 500).json({ message: e.message });
+    }
+};
+export const rsvpEvent = async (req, res) => {
+    try {
+        if (!req.userId)
+            return res.status(401).json({ message: "Unauthorized" });
+        const churchId = paramStr(req.params.id || req.params.churchId);
+        const eventId = paramStr(req.params.eventId);
+        if (!mongoose.isValidObjectId(churchId) || !mongoose.isValidObjectId(eventId))
+            return invalidId(res);
+        const result = await churchesService.setChurchEventRsvp(churchId, eventId, req.userId, req.body?.status);
         return res.json(result);
     }
     catch (err) {

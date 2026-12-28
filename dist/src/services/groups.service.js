@@ -10,7 +10,7 @@ import { Conversation } from "../models/conversation.model.js";
 import { User } from "../models/user.model.js";
 import { FriendRequest } from "../models/friendRequest.model.js";
 import { UserBlock } from "../models/userBlock.model.js";
-import { UserSubscription } from "../models/userSubscription.model.js";
+import { UserSubscription, activeSubscriptionFilter } from "../models/userSubscription.model.js";
 import { LiveStreamSettings } from "../models/liveStreamSettings.model.js";
 import { Post } from "../models/post.model.js";
 import { Comment } from "../models/comment.model.js";
@@ -40,7 +40,7 @@ export async function getGroupStaffLimits(groupId, groupDoc) {
     if (g.createdBy) {
         const ownerSub = await UserSubscription.findOne({
             user: g.createdBy,
-            status: "Active",
+            ...activeSubscriptionFilter(),
         })
             .populate("plan")
             .lean();
@@ -1348,7 +1348,7 @@ export async function getGroupSubscriptionDetails(groupId, actorId) {
     if (g.createdBy) {
         activePlan = await UserSubscription.findOne({
             user: g.createdBy,
-            status: "Active",
+            ...activeSubscriptionFilter(),
         })
             .populate("plan")
             .lean();

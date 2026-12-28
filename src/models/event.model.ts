@@ -19,6 +19,8 @@ const churchEventSchema = new mongoose.Schema(
     },
     churchName: { type: String, default: "" },
     location: { type: String, default: "" },
+    address: { type: String, default: "" },
+    category: { type: String, default: "" },
     eventDate: { type: Date, default: null },
     eventEndDate: { type: Date, default: null },
     attendees: { type: Number, default: 0 },
@@ -29,7 +31,7 @@ const churchEventSchema = new mongoose.Schema(
     startTime: { type: String, default: "" },
     endTime: { type: String, default: "" },
     timezone: { type: String, default: "UTC" },
-    eventType: { type: String, default: "in_person" },
+    eventType: { type: String, default: "" },
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

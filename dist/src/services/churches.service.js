@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import mongoose from "mongoose";
 import { Church } from "../models/church.model.js";
 import { ChurchFollow } from "../models/churchFollow.model.js";
@@ -5,32 +6,27 @@ import { ChurchMember } from "../models/churchMember.model.js";
 import { ChurchInvite } from "../models/churchInvite.model.js";
 import { User } from "../models/user.model.js";
 import { ChurchEvent } from "../models/event.model.js";
+import { EventRsvp, EVENT_RSVP_STATUSES, } from "../models/eventRsvp.model.js";
 import { FriendRequest } from "../models/friendRequest.model.js";
 import { UserBlock } from "../models/userBlock.model.js";
-import { UserSubscription } from "../models/userSubscription.model.js";
+import { UserSubscription, activeSubscriptionFilter } from "../models/userSubscription.model.js";
 import { LiveStreamSettings } from "../models/liveStreamSettings.model.js";
 import { Post } from "../models/post.model.js";
 import { Donation } from "../models/donation.model.js";
 import { EntityWallet } from "../models/entityWallet.model.js";
 import { LiveStreamSession } from "../models/liveStreamSession.model.js";
 import { createNotification, notifyMany } from "./notifications.service.js";
-import { CHURCH_VERIFY_CODE, isSmtpConfigured } from "../contants.js";
+import { isSmtpConfigured } from "../contants.js";
 import { queueEmail, sendEmail } from "./email/mailer.js";
 import { churchVerificationCodeEmail, churchVerifiedEmail, } from "./email/templates.js";
 const CHURCH_CODE_TTL_MINUTES = 15;
+const CHURCH_VERIFY_MAX_ATTEMPTS = 5;
 const CHURCH_RESEND_COOLDOWN_MS = 60 * 1000; // 60s cooldown to protect SMTP
-/** Default / bypass stub code (12345) accepted for testing and fast verification. */
-function isChurchStubCode(code) {
-    if (!code)
-        return false;
-    const trimmed = code.trim();
-    return (trimmed === CHURCH_VERIFY_CODE ||
-        trimmed === "12345" ||
-        trimmed === "1234");
-}
 import { sendVerificationSms } from "./sms.service.js";
+/** True only when the message really left; without Twilio it is just simulated. */
 async function sendChurchVerificationSms(phone, churchName, code) {
-    await sendVerificationSms(phone, code, churchName);
+    const result = await sendVerificationSms(phone, code, churchName);
+    return result.success && !result.simulated;
 }
 import { formatCountLabel } from "../utils/mappers.js";
 import { normalizeChurchInput, validateCreateChurchInput, } from "../utils/churchInput.js";
@@ -55,7 +51,7 @@ export function getChurchPermissionsForRole(role) {
     };
 }
 function generateVerificationCode() {
-    return String(Math.floor(10000 + Math.random() * 90000));
+    return String(crypto.randomInt(10_000, 100_000));
 }
 async function assertChurchManager(churchId, userId) {
     const church = await Church.findById(churchId);
@@ -333,7 +329,7 @@ export async function createChurch(userId, body, opts) {
     }
     const code = opts?.verificationCode?.trim() ||
         (opts?.skipVerification ? null : generateVerificationCode());
-    const isVerified = opts?.skipVerification || isChurchStubCode(code);
+    const isVerified = Boolean(opts?.skipVerification);
     const c = await Church.create({
         name: input.name,
         website: input.website,
@@ -371,28 +367,24 @@ export async function createChurch(userId, body, opts) {
     const { ensureEntityWallet } = await import("./wallet.service.js");
     void ensureEntityWallet("church", c._id.toString());
     const church = await getChurch(c._id.toString(), userId);
+    let sentSms = false;
     if (!isVerified && code) {
-        if (c.email?.trim()) {
-            if (isSmtpConfigured()) {
-                try {
-                    await sendEmail(c.email.trim(), churchVerificationCodeEmail({ churchName: c.name, code, minutes: CHURCH_CODE_TTL_MINUTES }));
-                    console.log(`[CHURCH VERIFICATION EMAIL] Sent verification code ${code} to ${c.email.trim()}`);
-                }
-                catch (e) {
-                    console.warn("[CHURCH VERIFICATION EMAIL] Failed to send email:", e?.message);
-                }
+        if (c.email?.trim() && isSmtpConfigured()) {
+            try {
+                const sent = await sendEmail(c.email.trim(), churchVerificationCodeEmail({ churchName: c.name, code, minutes: CHURCH_CODE_TTL_MINUTES }));
+                if (!sent)
+                    console.warn(`[church] Verification email not sent for church ${c._id}`);
             }
-            else {
-                console.log(`[CHURCH VERIFICATION EMAIL (FALLBACK)] Church: "${c.name}" | Email: ${c.email.trim()} | Code: ${code} (Default bypass: 12345)`);
+            catch (e) {
+                console.warn("[church] Failed to send verification email:", e?.message);
             }
         }
         if (c.phone?.trim()) {
             try {
-                await sendChurchVerificationSms(c.phone.trim(), c.name, code);
-                console.log(`[CHURCH VERIFICATION SMS] Sent verification code ${code} via Twilio to ${c.phone.trim()}`);
+                sentSms = await sendChurchVerificationSms(c.phone.trim(), c.name, code);
             }
             catch (e) {
-                console.warn("[CHURCH VERIFICATION SMS] Failed to send SMS:", e?.message);
+                console.warn("[church] Failed to send verification SMS:", e?.message);
             }
         }
     }
@@ -411,9 +403,8 @@ export async function createChurch(userId, body, opts) {
     return {
         church,
         verificationRequired: !isVerified,
-        channel: c.phone?.trim() ? "phone" : "email",
-        target: c.phone?.trim() || c.email?.trim() || "",
-        devVerificationCode: !isVerified ? (code || CHURCH_VERIFY_CODE || "12345") : undefined,
+        channel: sentSms ? "phone" : "email",
+        target: (sentSms ? c.phone?.trim() : c.email?.trim()) || "",
     };
 }
 export async function updateChurch(churchId, userId, body) {
@@ -442,7 +433,10 @@ export async function deleteChurch(churchId, userId) {
         err.statusCode = 403;
         throw err;
     }
+    const eventIds = await ChurchEvent.find({ churchId }).distinct("_id");
     await Promise.all([
+        EventRsvp.deleteMany({ event: { $in: eventIds } }),
+        ChurchEvent.deleteMany({ churchId }),
         ChurchFollow.deleteMany({ church: churchId }),
         ChurchMember.deleteMany({ church: churchId }),
         church.deleteOne(),
@@ -465,36 +459,33 @@ export async function sendChurchVerification(churchId, userId, channel) {
     const code = generateVerificationCode();
     church.verificationCode = code;
     church.verificationCodeExpiresAt = new Date(Date.now() + CHURCH_CODE_TTL_MINUTES * 60 * 1000);
+    church.verificationAttempts = 0;
     church.verificationRequestedAt = new Date();
     await church.save();
     const sendEmailChannel = channel !== "phone" && channel !== "sms";
     const sendSmsChannel = channel !== "email";
     let sentEmail = false;
     let sentSms = false;
-    if (sendEmailChannel && church.email?.trim()) {
-        if (isSmtpConfigured()) {
-            try {
-                await sendEmail(church.email.trim(), churchVerificationCodeEmail({ churchName: church.name, code, minutes: CHURCH_CODE_TTL_MINUTES }));
-                sentEmail = true;
-                console.log(`[CHURCH VERIFICATION EMAIL] Resent code ${code} to ${church.email.trim()}`);
-            }
-            catch (e) {
-                console.warn("[CHURCH VERIFICATION EMAIL] Could not send church verification email:", e?.message);
-            }
+    if (sendEmailChannel && church.email?.trim() && isSmtpConfigured()) {
+        try {
+            sentEmail = await sendEmail(church.email.trim(), churchVerificationCodeEmail({ churchName: church.name, code, minutes: CHURCH_CODE_TTL_MINUTES }));
         }
-        else {
-            console.log(`[CHURCH VERIFICATION EMAIL (FALLBACK)] Resend Email: ${church.email} | Code: ${code} (Default code: 12345)`);
+        catch (e) {
+            console.warn("[church] Could not send verification email:", e?.message);
         }
     }
     if (sendSmsChannel && church.phone?.trim()) {
         try {
-            await sendChurchVerificationSms(church.phone.trim(), church.name, code);
-            sentSms = true;
-            console.log(`[CHURCH VERIFICATION SMS] Resent code ${code} via Twilio to ${church.phone.trim()}`);
+            sentSms = await sendChurchVerificationSms(church.phone.trim(), church.name, code);
         }
         catch (e) {
-            console.warn("[CHURCH VERIFICATION SMS] Could not send church verification SMS:", e?.message);
+            console.warn("[church] Could not send verification SMS:", e?.message);
         }
+    }
+    if (!sentEmail && !sentSms) {
+        const err = new Error("We could not send the verification code. Please try again later.");
+        err.statusCode = 502;
+        throw err;
     }
     const primaryChannel = sentSms ? "phone" : "email";
     const primaryTarget = sentSms ? church.phone : church.email;
@@ -504,27 +495,33 @@ export async function sendChurchVerification(churchId, userId, channel) {
         email: church.email,
         phone: church.phone,
         target: primaryTarget,
-        devVerificationCode: CHURCH_VERIFY_CODE || code || "12345",
     };
 }
 export async function verifyChurch(churchId, code, userId) {
-    const raw = await Church.findById(churchId).select("+verificationCode +verificationCodeExpiresAt");
+    const fail = (message, statusCode) => {
+        const err = new Error(message);
+        err.statusCode = statusCode;
+        return err;
+    };
+    // Counted before comparing, so parallel guesses cannot get past the limit.
+    const raw = await Church.findOneAndUpdate({
+        _id: churchId,
+        verificationCode: { $type: "string" },
+        verificationCodeExpiresAt: { $gt: new Date() },
+        verificationAttempts: { $not: { $gte: CHURCH_VERIFY_MAX_ATTEMPTS } },
+    }, { $inc: { verificationAttempts: 1 } }, { new: true }).select("+verificationCode +verificationCodeExpiresAt");
     if (!raw) {
-        const err = new Error("Church not found");
-        err.statusCode = 404;
-        throw err;
+        const existing = await Church.findById(churchId).select("+verificationAttempts");
+        if (!existing)
+            throw fail("Church not found", 404);
+        if ((existing.verificationAttempts ?? 0) >= CHURCH_VERIFY_MAX_ATTEMPTS) {
+            throw fail("Too many incorrect attempts. Please request a new code.", 429);
+        }
+        throw fail("Invalid or expired verification code. Please request a new one.", 400);
     }
     const church = raw;
-    const trimmed = String(code ?? "").trim();
-    const stubOk = isChurchStubCode(trimmed);
-    const storedOk = church.verificationCode &&
-        trimmed === church.verificationCode &&
-        church.verificationCodeExpiresAt &&
-        church.verificationCodeExpiresAt > new Date();
-    if (!stubOk && !storedOk) {
-        const err = new Error("Invalid verification code. Please check your church email, or enter 12345.");
-        err.statusCode = 400;
-        throw err;
+    if (String(code ?? "").trim() !== church.verificationCode) {
+        throw fail("Invalid verification code. Please check your church email.", 400);
     }
     church.isVerified = true;
     church.verificationCode = null;
@@ -725,7 +722,7 @@ export async function getChurchAnalytics(churchId, userId) {
             .lean(),
         Donation.find({ recipientRef: churchId, status: "Completed" }).lean(),
         LiveStreamSession.find({ churchId }).lean().catch(() => []),
-        EntityWallet.findOne({ ownerType: "church", entityId: churchId }).lean(),
+        EntityWallet.findOne({ ownerType: "church", ownerId: churchId }).lean(),
     ]);
     let totalEngagement = 0;
     const topPosts = churchPosts.slice(0, 5).map((p) => {
@@ -995,28 +992,53 @@ export async function inviteUsersToChurch(churchId, inviterId, opts) {
         invited,
     };
 }
-function mapChurchEvent(e) {
+function mapChurchEvent(e, answers) {
     return {
         id: e._id.toString(),
         churchId: e.churchId?._id ? e.churchId._id.toString() : (e.churchId?.toString() ?? ""),
         churchName: e.churchName ?? "",
         title: e.title,
         description: e.description ?? "",
+        category: e.category ?? "",
         eventDate: e.eventDate,
         eventEndDate: e.eventEndDate,
         startTime: e.startTime ?? "",
         endTime: e.endTime ?? "",
         timezone: e.timezone ?? "UTC",
         location: e.location ?? "",
+        address: e.address ?? "",
         eventType: e.eventType || (e.type?.toLowerCase() === "physical" ? "in_person" : (e.type?.toLowerCase() || "in_person")),
         coverImage: e.coverImage ?? "",
         status: (e.status ?? "published").toLowerCase(),
         attendees: e.attendees ?? 0,
         maxAttendees: e.maxAttendees ?? 0,
         meetingUrl: e.meetingUrl ?? "",
+        goingCount: answers?.goingCount ?? 0,
+        interestedCount: answers?.interestedCount ?? 0,
+        userRSVP: answers?.userRSVP ?? null,
         createdAt: e.createdAt,
         updatedAt: e.updatedAt,
     };
+}
+/** Adds the RSVP counts and the answer of the viewer to events. */
+async function withEventAnswers(events, userId) {
+    const ids = events.map((e) => e._id);
+    const [counts, own] = await Promise.all([
+        EventRsvp.aggregate([
+            { $match: { event: { $in: ids } } },
+            { $group: { _id: { event: "$event", status: "$status" }, count: { $sum: 1 } } },
+        ]),
+        userId ? EventRsvp.find({ event: { $in: ids }, user: userId }).lean() : [],
+    ]);
+    const countOf = (id, status) => counts.find((c) => c._id.event.toString() === id && c._id.status === status)?.count ?? 0;
+    return events.map((e) => {
+        const id = e._id.toString();
+        return mapChurchEvent(e, {
+            goingCount: countOf(id, "going"),
+            interestedCount: countOf(id, "interested"),
+            userRSVP: own.find((r) => r.event.toString() === id)?.status ?? null,
+        });
+    });
 }
 function mapReceivedChurchInvite(inv) {
     const c = inv.church;
@@ -1284,7 +1306,7 @@ export async function getChurchRoleLimits(churchId, userId) {
     await assertChurchPermission(churchId, userId, "canEditChurch");
     const activeSub = await UserSubscription.findOne({
         church: churchId,
-        status: "Active",
+        ...activeSubscriptionFilter(),
     }).lean();
     const maxAdmins = activeSub ? 10 : 3;
     const maxEditors = activeSub ? 25 : 5;
@@ -1514,169 +1536,244 @@ export async function removeChurchStaff(churchId, actorId, targetUserId) {
     await church.save();
     return { message: "Staff member removed successfully" };
 }
-export async function listChurchEvents(churchId, opts = {}) {
-    const church = await Church.findById(churchId);
-    if (!church) {
-        const err = new Error("Church not found");
-        err.statusCode = 404;
-        throw err;
+function eventError(message, statusCode) {
+    const err = new Error(message);
+    err.statusCode = statusCode;
+    return err;
+}
+/** Drafts are only for the people who manage the events of the church. */
+async function canSeeDraftEvents(churchId, userId) {
+    const { role } = await getChurchUserRole(churchId, userId);
+    return getChurchPermissionsForRole(role).canManageEvents;
+}
+export async function listChurchEvents(churchId, opts = {}, userId) {
+    // Also answers 404 for a church that does not exist.
+    const seesDrafts = await canSeeDraftEvents(churchId, userId);
+    const conditions = [
+        { churchId: new mongoose.Types.ObjectId(churchId) },
+    ];
+    // An event is past once it has ended, or has started when it has no end.
+    if (opts.filter === "upcoming" || opts.filter === "past") {
+        const range = { [opts.filter === "past" ? "$lt" : "$gte"]: new Date() };
+        conditions.push({ eventDate: { $ne: null } }, { $or: [{ eventEndDate: range }, { eventEndDate: null, eventDate: range }] });
     }
-    const query = { churchId: new mongoose.Types.ObjectId(churchId) };
-    const now = new Date();
-    if (opts.filter === "upcoming") {
-        query.eventDate = { $gte: now };
-    }
-    else if (opts.filter === "past") {
-        query.eventDate = { $lt: now };
+    if (!seesDrafts) {
+        conditions.push({ status: { $not: /^draft$/i } });
     }
     if (opts.status && opts.status !== "all") {
-        query.status = new RegExp(`^${opts.status}$`, "i");
+        const status = opts.status.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        conditions.push({ status: new RegExp(`^${status}$`, "i") });
     }
-    const sortOrder = opts.filter === "past" ? { eventDate: -1 } : { eventDate: 1 };
+    const query = { $and: conditions };
+    const order = opts.filter === "past" ? -1 : 1;
     const limit = Math.min(100, Math.max(1, opts.limit || 50));
     const page = Math.max(1, opts.page || 1);
     const skip = (page - 1) * limit;
     const [events, total] = await Promise.all([
-        ChurchEvent.find(query).sort(sortOrder).skip(skip).limit(limit).lean(),
+        ChurchEvent.find(query).sort({ eventDate: order, _id: order }).skip(skip).limit(limit).lean(),
         ChurchEvent.countDocuments(query),
     ]);
     return {
-        events: events.map(mapChurchEvent),
+        events: await withEventAnswers(events, userId),
         total,
         page,
         limit,
     };
 }
-export async function getChurchEvent(churchId, eventId) {
-    if (!mongoose.isValidObjectId(eventId)) {
-        const err = new Error("Invalid event ID");
-        err.statusCode = 400;
-        throw err;
+async function findVisibleEvent(churchId, eventId, userId) {
+    if (!mongoose.isValidObjectId(eventId))
+        throw eventError("Invalid event ID", 400);
+    const event = await ChurchEvent.findOne({ _id: eventId, churchId }).lean();
+    if (!event ||
+        (/^draft$/i.test(event.status ?? "") && !(await canSeeDraftEvents(churchId, userId)))) {
+        throw eventError("Event not found", 404);
     }
-    const event = await ChurchEvent.findOne({
-        _id: eventId,
-        churchId,
-    }).lean();
-    if (!event) {
-        const err = new Error("Event not found");
-        err.statusCode = 404;
-        throw err;
+    return event;
+}
+export async function getChurchEvent(churchId, eventId, userId) {
+    const event = await findVisibleEvent(churchId, eventId, userId);
+    const [mapped] = await withEventAnswers([event], userId);
+    return { event: mapped };
+}
+/** Sets, changes or (with null) takes back the answer of a user to an event. */
+export async function setChurchEventRsvp(churchId, eventId, userId, status) {
+    if (status !== null && !EVENT_RSVP_STATUSES.includes(status)) {
+        throw eventError("status must be going, interested or null", 400);
     }
-    return { event: mapChurchEvent(event) };
+    const event = await findVisibleEvent(churchId, eventId, userId);
+    const end = event.eventEndDate ?? event.eventDate;
+    if (/^(cancelled|completed)$/i.test(event.status ?? "") || (end && end < new Date())) {
+        throw eventError("This event is no longer open for responses", 400);
+    }
+    if (status === null) {
+        await EventRsvp.deleteOne({ event: event._id, user: userId });
+    }
+    else {
+        if (status === "going" && event.maxAttendees > 0) {
+            const others = await EventRsvp.countDocuments({
+                event: event._id,
+                status: "going",
+                user: { $ne: userId },
+            });
+            if (others >= event.maxAttendees)
+                throw eventError("This event is full", 409);
+        }
+        await EventRsvp.updateOne({ event: event._id, user: userId }, { $set: { status } }, { upsert: true });
+    }
+    const [mapped] = await withEventAnswers([event], userId);
+    // Kept on the event as well, for the admin panel.
+    await ChurchEvent.updateOne({ _id: event._id }, { $set: { attendees: mapped.goingCount } }, { timestamps: false });
+    return { event: { ...mapped, attendees: mapped.goingCount } };
+}
+const EVENT_TYPES = {
+    in_person: "Physical",
+    online: "Online",
+    hybrid: "Hybrid",
+};
+const EVENT_STATUSES = [
+    "draft",
+    "published",
+    "upcoming",
+    "live",
+    "completed",
+    "cancelled",
+];
+/** Checks the fields that were sent. Fields that were not sent are left out. */
+function readEventInput(data) {
+    const fields = {};
+    for (const key of [
+        "title",
+        "description",
+        "category",
+        "location",
+        "address",
+        "startTime",
+        "endTime",
+        "timezone",
+        "coverImage",
+        "meetingUrl",
+    ]) {
+        if (data?.[key] === undefined || data[key] === null)
+            continue;
+        if (typeof data[key] !== "string")
+            throw eventError(`${key} must be a string`, 400);
+        fields[key] = data[key].trim();
+    }
+    if (fields.title === "")
+        throw eventError("Event title is required", 400);
+    if (fields.meetingUrl && !/^https?:\/\/\S+$/i.test(fields.meetingUrl)) {
+        throw eventError("meetingUrl must be a valid link", 400);
+    }
+    for (const key of ["eventDate", "eventEndDate"]) {
+        if (data?.[key] === undefined)
+            continue;
+        if (!data[key]) {
+            if (key === "eventEndDate")
+                fields[key] = null;
+            continue;
+        }
+        const date = new Date(data[key]);
+        if (Number.isNaN(date.getTime()))
+            throw eventError(`${key} is not a valid date`, 400);
+        fields[key] = date;
+    }
+    const eventType = data?.eventType ??
+        Object.keys(EVENT_TYPES).find((key) => EVENT_TYPES[key].toLowerCase() === String(data?.type ?? "").toLowerCase());
+    if (eventType !== undefined) {
+        if (typeof eventType !== "string" || !Object.hasOwn(EVENT_TYPES, eventType)) {
+            throw eventError("eventType must be in_person, online or hybrid", 400);
+        }
+        fields.eventType = eventType;
+        fields.type = EVENT_TYPES[eventType];
+    }
+    if (data?.status !== undefined) {
+        if (!EVENT_STATUSES.includes(String(data.status).toLowerCase())) {
+            throw eventError("Invalid event status", 400);
+        }
+        fields.status = String(data.status);
+    }
+    if (data?.maxAttendees !== undefined) {
+        fields.maxAttendees = Math.max(0, Number(data.maxAttendees) || 0);
+    }
+    if (Array.isArray(data?.tags))
+        fields.tags = data.tags.map(String);
+    return fields;
+}
+function assertEventDates(start, end) {
+    if (start && end && end <= start) {
+        throw eventError("The event must end after it starts", 400);
+    }
+}
+/** Runs in the background, so that saving does not wait for it. */
+async function notifyFollowersAboutEvent(church, eventTitle, actorId, title) {
+    try {
+        const followers = await ChurchFollow.find({ church: church._id }).select("user").lean();
+        await notifyMany(followers.map((f) => f.user.toString()), {
+            actorId,
+            title,
+            body: `${church.name}: ${eventTitle}`,
+            kind: "church_event",
+            // The app opens the church, which shows its events.
+            refType: "church",
+            refId: church._id.toString(),
+        });
+    }
+    catch (e) {
+        console.error("Failed to notify followers about church event:", e);
+    }
 }
 export async function createChurchEvent(churchId, userId, data) {
     const { church } = await assertChurchPermission(churchId, userId, "canManageEvents");
-    if (!data?.title?.trim()) {
-        const err = new Error("Event title is required");
-        err.statusCode = 400;
-        throw err;
-    }
-    const eventDate = data.eventDate ? new Date(data.eventDate) : new Date();
-    const eventEndDate = data.eventEndDate ? new Date(data.eventEndDate) : null;
+    const fields = readEventInput(data);
+    if (!fields.title)
+        throw eventError("Event title is required", 400);
+    if (!fields.eventDate)
+        throw eventError("eventDate is required", 400);
+    assertEventDates(fields.eventDate, fields.eventEndDate);
     const doc = await ChurchEvent.create({
-        title: data.title.trim(),
-        description: data.description?.trim() || "",
+        eventType: "in_person",
+        type: "Physical",
+        status: "published",
+        ...fields,
         churchId: new mongoose.Types.ObjectId(churchId),
         churchName: church.name,
         createdBy: new mongoose.Types.ObjectId(userId),
-        location: data.location?.trim() || "",
-        eventDate,
-        eventEndDate,
-        startTime: data.startTime || "",
-        endTime: data.endTime || "",
-        timezone: data.timezone || "UTC",
-        eventType: data.eventType || (data.type?.toLowerCase() === "physical" ? "in_person" : "in_person"),
-        coverImage: data.coverImage || "",
-        meetingUrl: data.meetingUrl || "",
-        status: data.status || "published",
-        type: data.type || (data.eventType === "in_person" ? "Physical" : "Online"),
-        maxAttendees: Number(data.maxAttendees) || 0,
-        tags: Array.isArray(data.tags) ? data.tags : [],
     });
-    void (async () => {
-        try {
-            const followers = await ChurchFollow.find({ church: churchId }).select("user").lean();
-            const followerIds = followers.map((f) => f.user.toString());
-            if (followerIds.length > 0) {
-                await notifyMany(followerIds, {
-                    actorId: userId,
-                    title: "New Church Event",
-                    body: `${church.name}: ${doc.title}`,
-                    kind: "church_event",
-                    refType: "church_event",
-                    refId: doc._id.toString(),
-                });
-            }
-        }
-        catch (e) {
-            console.error("Failed to notify followers about church event:", e);
-        }
-    })();
+    if (data.notifyFollowers !== false && !/^draft$/i.test(doc.status)) {
+        void notifyFollowersAboutEvent(church, doc.title, userId, "New Church Event");
+    }
     return {
         message: "Event created successfully",
         event: mapChurchEvent(doc.toObject()),
     };
 }
 export async function updateChurchEvent(churchId, eventId, userId, data) {
-    await assertChurchPermission(churchId, userId, "canManageEvents");
-    if (!mongoose.isValidObjectId(eventId)) {
-        const err = new Error("Invalid event ID");
-        err.statusCode = 400;
-        throw err;
-    }
+    const { church } = await assertChurchPermission(churchId, userId, "canManageEvents");
+    if (!mongoose.isValidObjectId(eventId))
+        throw eventError("Invalid event ID", 400);
     const event = await ChurchEvent.findOne({ _id: eventId, churchId });
-    if (!event) {
-        const err = new Error("Event not found");
-        err.statusCode = 404;
-        throw err;
-    }
-    if (data.title !== undefined)
-        event.title = data.title.trim();
-    if (data.description !== undefined)
-        event.description = data.description.trim();
-    if (data.location !== undefined)
-        event.location = data.location.trim();
-    if (data.eventDate !== undefined)
-        event.eventDate = new Date(data.eventDate);
-    if (data.eventEndDate !== undefined)
-        event.eventEndDate = data.eventEndDate ? new Date(data.eventEndDate) : null;
-    if (data.startTime !== undefined)
-        event.startTime = data.startTime;
-    if (data.endTime !== undefined)
-        event.endTime = data.endTime;
-    if (data.timezone !== undefined)
-        event.timezone = data.timezone;
-    if (data.eventType !== undefined)
-        event.eventType = data.eventType;
-    if (data.coverImage !== undefined)
-        event.coverImage = data.coverImage;
-    if (data.meetingUrl !== undefined)
-        event.meetingUrl = data.meetingUrl;
-    if (data.status !== undefined)
-        event.status = data.status;
-    if (data.maxAttendees !== undefined)
-        event.maxAttendees = Number(data.maxAttendees) || 0;
-    if (Array.isArray(data.tags))
-        event.tags = data.tags;
+    if (!event)
+        throw eventError("Event not found", 404);
+    event.set(readEventInput(data));
+    assertEventDates(event.eventDate, event.eventEndDate);
     await event.save();
+    if (data.notifyFollowers === true && !/^draft$/i.test(event.status)) {
+        void notifyFollowersAboutEvent(church, event.title, userId, "Church Event Updated");
+    }
+    const [mapped] = await withEventAnswers([event.toObject()], userId);
     return {
         message: "Event updated successfully",
-        event: mapChurchEvent(event.toObject()),
+        event: mapped,
     };
 }
 export async function deleteChurchEvent(churchId, eventId, userId) {
     await assertChurchPermission(churchId, userId, "canManageEvents");
-    if (!mongoose.isValidObjectId(eventId)) {
-        const err = new Error("Invalid event ID");
-        err.statusCode = 400;
-        throw err;
-    }
+    if (!mongoose.isValidObjectId(eventId))
+        throw eventError("Invalid event ID", 400);
     const result = await ChurchEvent.deleteOne({ _id: eventId, churchId });
-    if (result.deletedCount === 0) {
-        const err = new Error("Event not found");
-        err.statusCode = 404;
-        throw err;
-    }
+    if (result.deletedCount === 0)
+        throw eventError("Event not found", 404);
+    await EventRsvp.deleteMany({ event: eventId });
     return { message: "Event deleted successfully" };
 }
 export async function getLiveStreamSettings(sourceType, sourceId, userId) {

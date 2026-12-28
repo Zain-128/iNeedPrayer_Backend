@@ -183,7 +183,7 @@ Set a new password using registered **email** + fixed **code** (default `1234`).
 | Field      | Type   | Required | Notes |
 |------------|--------|----------|-------|
 | `email`    | string | Yes      | Account email |
-| `code`     | string / number | Yes | Must match `PASSWORD_RESET_CODE` (default `1234`) |
+| `code` | string / number | Yes | The code from the reset email |
 | `password` | string | Yes      | New password, min 6 characters |
 
 **Success** `200 OK`

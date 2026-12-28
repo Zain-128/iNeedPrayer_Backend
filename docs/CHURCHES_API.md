@@ -162,12 +162,10 @@ Authorization: Bearer <token>
 ```json
 {
   "church": { "...": "see Church object" },
-  "verificationRequired": true,
-  "devVerificationCode": "48291"
+  "verificationRequired": true
 }
 ```
 
-- `devVerificationCode` is returned **only in development** until email OTP is integrated. In production, omit from UI and rely on email.
 - Navigate to `ChurchVerifyCode` with `church.id` and `target: church.email`.
 
 ### 2) Verify OTP (`ChurchVerifyCodeScreen`)
@@ -189,7 +187,7 @@ POST /api/churches/:churchId/verify
 }
 ```
 
-**Dev stub:** set `CHURCH_VERIFY_CODE=12345` in backend `.env` (default). Any generated code from create/resend also works for 15 minutes.
+Codes are only sent by email or SMS. There is no fixed code.
 
 ### 3) Resend code
 
@@ -198,7 +196,6 @@ POST /api/churches/:churchId/verification/send
 Authorization: Bearer <token>
 ```
 
-Owner/admin only. Response includes `devVerificationCode` in dev.
 
 ---
 
@@ -411,6 +408,42 @@ Create post body can include `churchId` to attach to a church profile feed (`Chu
 
 ---
 
+## Church events
+
+| Method | Path | Who |
+|---|---|---|
+| GET | `/api/churches/:id/events?filter=upcoming\|past\|all&status=&page=&limit=` | Everyone; drafts only for managers |
+| GET | `/api/churches/:id/events/:eventId` | Everyone; drafts only for managers |
+| POST | `/api/churches/:id/events` | Owner, admin, editor |
+| PATCH | `/api/churches/:id/events/:eventId` | Owner, admin, editor |
+| DELETE | `/api/churches/:id/events/:eventId` | Owner, admin, editor |
+| PUT | `/api/churches/:id/events/:eventId/rsvp` | Signed in |
+
+An event stays in `upcoming` until it ends (`eventEndDate`, or `eventDate` when it has no end). `limit` is at most 100, and `total` counts all matches.
+
+Body of POST and PATCH:
+
+```json
+{
+  "title": "Sunday Worship Service",
+  "description": "Everyone is welcome.",
+  "category": "Worship Service",
+  "eventDate": "2030-01-06T10:00:00.000Z",
+  "eventEndDate": "2030-01-06T11:30:00.000Z",
+  "eventType": "in_person",
+  "location": "Main Church Hall",
+  "address": "12 Main Street",
+  "meetingUrl": "",
+  "coverImage": "/uploads/photo.jpg",
+  "notifyFollowers": true
+}
+```
+
+- POST needs `title` and `eventDate`. `eventType` is `in_person`, `online` or `hybrid`.
+- POST notifies followers unless `notifyFollowers` is `false`; PATCH only when it is `true`.
+- RSVP body: `{ "status": "going" }`, `"interested"`, or `null` to take the answer back.
+- Every event has `goingCount`, `interestedCount` and `userRSVP` (the answer of the caller, or `null`).
+
 ## Image upload
 
 ```http
@@ -460,7 +493,7 @@ export const churchesApi = api.injectEndpoints({
     deleteChurch: build.mutation({
       query: (id: string) => ({ url: `/churches/${id}`, method: 'DELETE' }),
     }),
-  }),
+  })
 });
 ```
 

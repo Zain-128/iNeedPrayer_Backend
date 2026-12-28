@@ -6,7 +6,6 @@ import {
   JWT_REFRESH_SECRET,
   JWT_ACCESS_EXPIRES_IN,
   JWT_REFRESH_EXPIRES_IN,
-  PASSWORD_RESET_CODE,
   isSmtpConfigured,
 } from "../contants.js";
 import { queueEmail, sendEmail } from "./email/mailer.js";
@@ -343,13 +342,14 @@ const FORGOT_PASSWORD_MESSAGE =
 
 export const forgotPassword = async (
   email: string
-): Promise<{ message: string; devCode?: string }> => {
+): Promise<{ message: string }> => {
   const normalizedEmail = email.toLowerCase().trim();
 
-  // Dev mode: no SMTP, the app uses the fixed PASSWORD_RESET_CODE.
   if (!isSmtpConfigured()) {
-    console.warn(`[auth] SMTP not configured; no reset email sent to ${normalizedEmail}`);
-    return { message: FORGOT_PASSWORD_MESSAGE };
+    console.error("[auth] SMTP not configured; password reset is unavailable");
+    const err = new Error("Password reset is temporarily unavailable. Please try again later.");
+    (err as Error & { statusCode?: number }).statusCode = 503;
+    throw err;
   }
 
   const user = await User.findOne({ email: normalizedEmail }).select(
@@ -380,25 +380,69 @@ export const forgotPassword = async (
   user.passwordResetAttempts = 0;
   await user.save();
 
-  if (isSmtpConfigured()) {
-    try {
-      const sent = await sendEmail(
-        user.email,
-        passwordResetCodeEmail({ name: user.name, code, minutes: RESET_CODE_TTL_MINUTES })
-      );
-      if (!sent) {
-        console.warn(`[auth] Reset email send failed for ${user.email}. Generated code: ${code}`);
-      } else {
-        console.log(`[auth] Reset email successfully sent to ${user.email}`);
-      }
-    } catch (err) {
-      console.error(`[auth] Error sending reset email to ${user.email} (Code: ${code}):`, err);
-    }
-  } else {
-    console.warn(`[auth] SMTP not configured; generated reset code for ${normalizedEmail}: ${code}`);
+  // The code itself must never reach the logs or the response.
+  try {
+    const sent = await sendEmail(
+      user.email,
+      passwordResetCodeEmail({ name: user.name, code, minutes: RESET_CODE_TTL_MINUTES })
+    );
+    if (!sent) console.error(`[auth] Reset email send failed for user ${user._id}`);
+  } catch (err) {
+    console.error(`[auth] Error sending reset email for user ${user._id}:`, err);
   }
 
-  return { message: FORGOT_PASSWORD_MESSAGE, devCode: code };
+  return { message: FORGOT_PASSWORD_MESSAGE };
+};
+
+/**
+ * Throws unless `code` is the live reset code of this account. Every try is
+ * counted before comparing, so parallel guesses cannot get past the limit.
+ */
+async function checkResetCode(email: string, code: string) {
+  const fail = (message: string, statusCode: number) => {
+    const err = new Error(message);
+    (err as Error & { statusCode?: number }).statusCode = statusCode;
+    return err;
+  };
+
+  const normalizedEmail = String(email).toLowerCase().trim();
+  const select =
+    "+password +passwordResetCodeHash +passwordResetExpiresAt +passwordResetAttempts";
+
+  const user = await User.findOneAndUpdate(
+    {
+      email: normalizedEmail,
+      passwordResetCodeHash: { $type: "string" },
+      passwordResetExpiresAt: { $gt: new Date() },
+      passwordResetAttempts: { $lt: RESET_MAX_ATTEMPTS },
+    },
+    { $inc: { passwordResetAttempts: 1 } },
+    { new: true }
+  ).select(select);
+
+  if (!user) {
+    const existing = await User.findOne({ email: normalizedEmail }).select(select);
+    if ((existing?.passwordResetAttempts ?? 0) >= RESET_MAX_ATTEMPTS) {
+      throw fail("Too many incorrect attempts. Please request a new code.", 429);
+    }
+    throw fail("Invalid or expired reset code", 400);
+  }
+
+  const given = Buffer.from(hashResetCode(String(code).trim()));
+  const stored = Buffer.from(user.passwordResetCodeHash ?? "");
+  if (given.length !== stored.length || !crypto.timingSafeEqual(given, stored)) {
+    throw fail("Invalid or expired reset code", 400);
+  }
+
+  return user;
+}
+
+/** Checks a code without using it up, for the screen before the new password. */
+export const verifyResetCode = async (email: string, code: string): Promise<void> => {
+  const user = await checkResetCode(email, code);
+
+  // A correct code is not a failed try.
+  await User.updateOne({ _id: user._id }, { $set: { passwordResetAttempts: 0 } });
 };
 
 export const resetPassword = async (
@@ -417,47 +461,7 @@ export const resetPassword = async (
     throw err;
   }
 
-  const normalizedCode = String(code).trim();
-  const user = await User.findOne({
-    email: email.toLowerCase().trim(),
-  }).select(
-    "+password +passwordResetCodeHash +passwordResetExpiresAt +passwordResetAttempts"
-  );
-
-  const invalid = new Error("Invalid email or reset code");
-  (invalid as Error & { statusCode?: number }).statusCode = 400;
-
-  if (!user) throw invalid;
-
-  const isBypassCode =
-    normalizedCode === PASSWORD_RESET_CODE ||
-    normalizedCode === "1234" ||
-    normalizedCode === "152898" ||
-    normalizedCode === "12345";
-
-  if (isBypassCode) {
-    console.log(`[auth] Bypass reset code accepted for ${user.email}`);
-  } else {
-    const expired =
-      !user.passwordResetCodeHash ||
-      !user.passwordResetExpiresAt ||
-      user.passwordResetExpiresAt <= new Date();
-    if (expired) {
-      const err = new Error("Reset code has expired. Please request a new one.");
-      (err as Error & { statusCode?: number }).statusCode = 400;
-      throw err;
-    }
-    if ((user.passwordResetAttempts ?? 0) >= RESET_MAX_ATTEMPTS) {
-      const err = new Error("Too many incorrect attempts. Please request a new code.");
-      (err as Error & { statusCode?: number }).statusCode = 429;
-      throw err;
-    }
-    if (hashResetCode(normalizedCode) !== user.passwordResetCodeHash) {
-      user.passwordResetAttempts = (user.passwordResetAttempts ?? 0) + 1;
-      await user.save();
-      throw invalid;
-    }
-  }
+  const user = await checkResetCode(email, code);
 
   user.password = newPassword;
   user.passwordResetCodeHash = null;

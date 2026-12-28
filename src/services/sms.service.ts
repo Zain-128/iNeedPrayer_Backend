@@ -44,7 +44,7 @@ export async function sendSms(
 
   if (!isTwilioConfigured()) {
     console.log(
-      `[SMS SIMULATED] To: ${formattedTo} | From: ${TWILIO_PHONE_NUMBER || "TWILIO_NOT_CONFIGURED"} | Message: "${body}"`
+      `[SMS SIMULATED] Twilio is not configured; nothing was sent to ${formattedTo}`
     );
     return {
       success: true,

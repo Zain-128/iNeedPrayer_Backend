@@ -1,11 +1,45 @@
 import mongoose from "mongoose";
 import { User } from "../models/user.model.js";
-import { UserSubscription, type SubscriptionTarget } from "../models/userSubscription.model.js";
+import {
+  UserSubscription,
+  activeSubscriptionFilter,
+  type SubscriptionTarget,
+} from "../models/userSubscription.model.js";
 import { SubscriptionPlan } from "../models/subscriptionPlan.model.js";
 import { Church } from "../models/church.model.js";
 import { Group } from "../models/group.model.js";
 import * as stripeService from "./stripe.service.js";
-import { verifyAppleReceipt, verifyGooglePurchase } from "./iapVerify.service.js";
+import { assertEntityManager } from "./wallet.service.js";
+import {
+  verifyAppleJws,
+  verifyAppleSubscription,
+  verifyAppleTransaction,
+  verifyGoogleSubscription,
+  type VerifySubscriptionResult,
+} from "./iapVerify.service.js";
+
+function httpError(message: string, statusCode: number) {
+  const err = new Error(message);
+  (err as Error & { statusCode?: number }).statusCode = statusCode;
+  return err;
+}
+
+/** The church or group a plan is for. Only its managers may change its plan. */
+async function resolveOwner(
+  userId: string,
+  target: SubscriptionTarget,
+  opts: { churchId?: string; communityId?: string }
+) {
+  if (target === "individual") return {};
+
+  const id = String((target === "church" ? opts.churchId : opts.communityId) ?? "");
+  if (!mongoose.isValidObjectId(id)) {
+    throw httpError(`${target === "church" ? "churchId" : "communityId"} is required`, 400);
+  }
+
+  await assertEntityManager(target === "church" ? "church" : "group", id, userId);
+  return target === "church" ? { churchId: id } : { communityId: id };
+}
 
 export function normalizeTarget(raw?: string | null): SubscriptionTarget {
   const lower = String(raw ?? "").trim().toLowerCase();
@@ -274,7 +308,7 @@ export async function getSubscriptionStatus(
 ) {
   const target = opts?.target ? normalizeTarget(opts.target) : "individual";
 
-  let filter: Record<string, unknown> = { status: "Active" };
+  const filter: Record<string, unknown> = activeSubscriptionFilter();
 
   if (target === "church" && opts?.churchId) {
     filter.target = "church";
@@ -317,28 +351,6 @@ export async function getSubscriptionStatus(
     };
   }
 
-  // Fallback to Stripe check for individual subscription if enabled
-  if (target === "individual") {
-    try {
-      const stripeSub = await stripeService.getUserSubscription(userId);
-      if (stripeSub) {
-        const plan = stripeSub.plan as any;
-        return {
-          active: true,
-          target: "individual",
-          plan: plan?.name || stripeSub.planName,
-          planId: plan?._id?.toString() || null,
-          billingCycle: stripeSub.billing,
-          expiryDate: stripeSub.expiryDate,
-          autoRenew: stripeSub.autoRenew,
-          startDate: stripeSub.startDate,
-        };
-      }
-    } catch {
-      // Ignore stripe query failure
-    }
-  }
-
   return {
     active: false,
     target,
@@ -366,140 +378,84 @@ export async function createOrCheckoutSubscription(
     throw err;
   }
 
+  if (plan.priceCents <= 0) throw httpError("The free plan does not need a subscription", 400);
+
   const target: SubscriptionTarget = plan.target || normalizeTarget(opts.target);
+  const owner = await resolveOwner(userId, target, opts);
 
-  let churchDoc: any = null;
-  let communityDoc: any = null;
-
-  if (target === "church") {
-    const churchId = opts.churchId;
-    if (!churchId || !mongoose.isValidObjectId(churchId)) {
-      const err = new Error("churchId is required for church subscription");
-      (err as Error & { statusCode?: number }).statusCode = 400;
-      throw err;
-    }
-    churchDoc = await Church.findById(churchId);
-    if (!churchDoc) {
-      const err = new Error("Church not found");
-      (err as Error & { statusCode?: number }).statusCode = 404;
-      throw err;
-    }
-  } else if (target === "community") {
-    const communityId = opts.communityId;
-    if (!communityId || !mongoose.isValidObjectId(communityId)) {
-      const err = new Error("communityId is required for community subscription");
-      (err as Error & { statusCode?: number }).statusCode = 400;
-      throw err;
-    }
-    communityDoc = await Group.findById(communityId);
-    if (!communityDoc) {
-      const err = new Error("Community group not found");
-      (err as Error & { statusCode?: number }).statusCode = 404;
-      throw err;
-    }
-  }
-
-  // If Stripe is configured and in production, create Stripe Checkout
-  if (process.env.STRIPE_SECRET_KEY && process.env.STRIPE_SECRET_KEY.startsWith("sk_live")) {
-    try {
-      const checkout = await stripeService.createSubscriptionCheckout(userId, plan._id.toString());
-      return checkout;
-    } catch (e: any) {
-      console.warn("[subscription] Stripe checkout error, falling back to direct grant:", e?.message);
-    }
-  }
-
-  // Direct active subscription creation (dev/staging/testing & stub mode)
-  const days = plan.billingCycle === "Yearly" ? 365 : plan.billingCycle === "Lifetime" ? 36500 : 30;
-  const expiryDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
-
-  const sub = await UserSubscription.create({
-    user: userId,
-    target,
-    church: churchDoc?._id ?? null,
-    community: communityDoc?._id ?? null,
-    plan: plan._id,
-    planName: plan.name,
-    amountCents: plan.priceCents,
-    billing: plan.billingCycle,
-    startDate: new Date(),
-    expiryDate,
-    autoRenew: plan.billingCycle !== "Lifetime",
-    paymentStatus: "Paid",
-    status: "Active",
-    transactionId: `SUB-${Date.now().toString(36).toUpperCase()}`,
-  });
-
-  plan.subscribersCount = (plan.subscribersCount ?? 0) + 1;
-  await plan.save();
-
-  return {
-    success: true,
-    active: true,
-    message: `${plan.name} activated successfully for ${target}!`,
-    subscription: {
-      id: sub._id.toString(),
-      target,
-      planName: plan.name,
-      billing: plan.billingCycle,
-      startDate: sub.startDate,
-      expiryDate: sub.expiryDate,
-      autoRenew: sub.autoRenew,
-      status: sub.status,
-    },
-  };
+  // Nothing is active until Stripe reports the payment (see handleCheckoutCompleted).
+  return stripeService.createSubscriptionCheckout(userId, plan._id.toString(), owner);
 }
 
 export async function cancelSubscription(
   userId: string,
   opts?: { subscriptionId?: string; target?: string; churchId?: string; communityId?: string }
 ) {
-  let filter: Record<string, unknown> = { status: "Active" };
+  const filter: Record<string, unknown> = activeSubscriptionFilter();
 
   if (opts?.subscriptionId && mongoose.isValidObjectId(opts.subscriptionId)) {
     filter._id = opts.subscriptionId;
-  } else if (opts?.target === "church" && opts?.churchId) {
-    filter.target = "church";
-    filter.church = opts.churchId;
-  } else if (opts?.target === "community" && opts?.communityId) {
-    filter.target = "community";
-    filter.community = opts.communityId;
+  } else if (opts?.target === "church" || opts?.target === "community") {
+    const owner = await resolveOwner(userId, opts.target, opts);
+    filter.target = opts.target;
+    if (owner.churchId) filter.church = owner.churchId;
+    if (owner.communityId) filter.community = owner.communityId;
   } else {
     filter.user = userId;
     filter.target = "individual";
   }
 
-  const sub = await UserSubscription.findOne(filter);
-  if (!sub) {
-    // Also try canceling in Stripe
-    try {
-      const stripeRes = await stripeService.cancelSubscription(userId);
-      return stripeRes;
-    } catch {
-      const err = new Error("Active subscription not found to cancel");
-      (err as Error & { statusCode?: number }).statusCode = 404;
-      throw err;
+  const sub = await UserSubscription.findOne(filter).sort({ createdAt: -1 });
+  if (!sub) throw httpError("Active subscription not found to cancel", 404);
+
+  if (sub.user.toString() !== userId) {
+    if (sub.target === "individual") {
+      throw httpError("Active subscription not found to cancel", 404);
     }
+    await resolveOwner(userId, sub.target, {
+      churchId: sub.church?.toString(),
+      communityId: sub.community?.toString(),
+    });
   }
 
-  sub.status = "Cancelled";
+  // Only the store can stop its own billing.
+  if (sub.provider === "apple" || sub.provider === "google") {
+    throw httpError(
+      `This plan is billed by ${
+        sub.provider === "apple" ? "the App Store" : "Google Play"
+      }. Please cancel it in your store subscription settings.`,
+      409
+    );
+  }
+
+  if (sub.provider === "stripe") {
+    await stripeService.stopRenewal(sub.providerSubscriptionId);
+  }
+
+  // What was paid for stays usable until it runs out.
+  const keepsAccess = Boolean(sub.expiryDate && sub.expiryDate > new Date());
+  if (!keepsAccess) sub.status = "Cancelled";
   sub.autoRenew = false;
   sub.cancelAtPeriodEnd = true;
   await sub.save();
 
-  if (sub.plan) {
-    await SubscriptionPlan.findByIdAndUpdate(sub.plan, {
-      $inc: { subscribersCount: -1 },
-    });
+  if (!keepsAccess && sub.plan) {
+    await SubscriptionPlan.updateOne(
+      { _id: sub.plan, subscribersCount: { $gt: 0 } },
+      { $inc: { subscribersCount: -1 } }
+    );
   }
 
   return {
     success: true,
-    active: false,
-    message: "Subscription cancelled successfully",
+    active: keepsAccess,
+    message: keepsAccess
+      ? "Subscription will end at the end of the paid period"
+      : "Subscription cancelled successfully",
     subscription: {
       id: sub._id.toString(),
       status: sub.status,
+      expiryDate: sub.expiryDate,
       cancelAtPeriodEnd: true,
     },
   };
@@ -558,67 +514,34 @@ export async function verifyAndProcessIapSubscription(opts: {
   }
 
   // Verify with Apple / Google Play
-  let verifyResult: any;
-  if (platform === "ios") {
-    verifyResult = await verifyAppleReceipt(receiptOrToken, plan.appStoreProductId || productId);
-  } else {
-    verifyResult = await verifyGooglePurchase(plan.googlePlayProductId || productId, receiptOrToken);
-  }
+  const verified: VerifySubscriptionResult =
+    platform === "ios"
+      ? await verifyAppleSubscription(receiptOrToken.trim(), plan.appStoreProductId || productId)
+      : await verifyGoogleSubscription(plan.googlePlayProductId || productId, receiptOrToken.trim());
 
-  if (!verifyResult.valid) {
-    const err = new Error(`Subscription verification failed: ${verifyResult.reason || "Invalid receipt"}`);
-    (err as any).statusCode = 400;
-    throw err;
+  if (!verified.valid || !verified.subscriptionId || !verified.expiresAt) {
+    throw httpError(
+      `Subscription verification failed: ${verified.reason || "Invalid receipt"}`,
+      400
+    );
   }
 
   const target: SubscriptionTarget = plan.target || normalizeTarget(opts.target);
+  const owner = await resolveOwner(userId, target, opts);
 
-  let churchDoc: any = null;
-  let communityDoc: any = null;
-
-  if (target === "church" && opts.churchId && mongoose.isValidObjectId(opts.churchId)) {
-    churchDoc = await Church.findById(opts.churchId);
-  } else if (target === "community" && opts.communityId && mongoose.isValidObjectId(opts.communityId)) {
-    communityDoc = await Group.findById(opts.communityId);
-  }
-
-  // Deactivate any previous active subscription for this target
-  const filter: Record<string, unknown> = {
+  const sub = await stripeService.activateSubscription({
+    userId,
+    plan,
     target,
-    status: "Active",
-  };
-  if (target === "church" && churchDoc) {
-    filter.church = churchDoc._id;
-  } else if (target === "community" && communityDoc) {
-    filter.community = communityDoc._id;
-  } else {
-    filter.user = userId;
-  }
-  await UserSubscription.updateMany(filter, { status: "Superseded", autoRenew: false });
-
-  // Expiry calculation
-  const days = plan.billingCycle === "Yearly" ? 365 : plan.billingCycle === "Lifetime" ? 36500 : 30;
-  const expiryDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
-
-  const sub = await UserSubscription.create({
-    user: userId,
-    target,
-    church: churchDoc?._id ?? null,
-    community: communityDoc?._id ?? null,
-    plan: plan._id,
-    planName: plan.name,
+    ...owner,
+    provider: platform === "ios" ? "apple" : "google",
+    providerSubscriptionId: verified.subscriptionId,
+    transactionId: verified.transactionId ?? verified.subscriptionId,
     amountCents: plan.priceCents,
-    billing: plan.billingCycle,
-    startDate: new Date(),
-    expiryDate,
-    autoRenew: true,
-    paymentStatus: "Paid",
-    status: "Active",
-    transactionId: opts.transactionId || verifyResult.transactionId || `IAP-${Date.now().toString(36).toUpperCase()}`,
+    expiryDate: verified.expiresAt,
+    autoRenew: verified.autoRenew ?? true,
+    method: platform === "ios" ? "IAP (Apple)" : "IAP (Google)",
   });
-
-  plan.subscribersCount = (plan.subscribersCount ?? 0) + 1;
-  await plan.save();
 
   return {
     success: true,
@@ -626,9 +549,13 @@ export async function verifyAndProcessIapSubscription(opts: {
     message: `${plan.name} subscription successfully verified and activated!`,
     subscription: {
       id: sub._id.toString(),
+      active: true,
       target,
+      plan: plan.name,
+      planId: plan._id.toString(),
       planName: plan.name,
       billing: plan.billingCycle,
+      billingCycle: plan.billingCycle,
       startDate: sub.startDate,
       expiryDate: sub.expiryDate,
       autoRenew: sub.autoRenew,
@@ -637,30 +564,127 @@ export async function verifyAndProcessIapSubscription(opts: {
   };
 }
 
-/** Apple App Store Server Notifications V2 handler */
+/**
+ * Apple App Store Server Notifications V2. Everything used here is signed by
+ * Apple, so the open webhook address cannot be used to change a subscription.
+ */
 export async function handleAppleServerNotification(payload: any) {
-  const notificationType = payload?.notificationType;
-  const subType = payload?.subtype;
-  console.log(`[AppleWebhook] notificationType=${notificationType}, subtype=${subType}`);
+  if (typeof payload?.signedPayload !== "string") throw httpError("signedPayload is required", 400);
 
-  // In App Store Server Notifications V2, payload.data contains signedTransactionInfo & signedRenewalInfo
-  // E.g. DID_RENEW, EXPIRED, DID_FAIL_TO_RENEW, REVOKE, SUBSCRIBED
-  // When renewal occurs:
-  if (notificationType === "DID_RENEW" || notificationType === "SUBSCRIBED") {
-    // If originalTransactionId is known, extend subscription
-  } else if (notificationType === "EXPIRED" || notificationType === "REVOKE") {
-    // Mark subscription expired / cancelled
+  const notification = verifyAppleJws(payload.signedPayload);
+  const type = String(notification?.notificationType ?? "");
+  const signedTransaction = notification?.data?.signedTransactionInfo;
+  if (!signedTransaction) return { received: true };
+
+  const transaction = verifyAppleTransaction(signedTransaction);
+  const sub = await UserSubscription.findOne({
+    provider: "apple",
+    providerSubscriptionId: String(transaction.originalTransactionId ?? ""),
+  });
+  // Coins, or a purchase the app has not reported yet.
+  if (!sub) return { received: true };
+
+  const expiresAt = new Date(Number(transaction.expiresDate));
+  if (Number.isNaN(expiresAt.getTime())) return { received: true };
+
+  if (type === "REFUND" || type === "REVOKE") {
+    // A refund of an old period does not end the current one.
+    if (!sub.expiryDate || expiresAt >= sub.expiryDate) {
+      sub.status = "Cancelled";
+      sub.autoRenew = false;
+    }
+  } else if (type === "DID_CHANGE_RENEWAL_STATUS") {
+    sub.autoRenew = notification.subtype === "AUTO_RENEW_ENABLED";
+    sub.cancelAtPeriodEnd = !sub.autoRenew;
+  } else if (type === "EXPIRED" || type === "GRACE_PERIOD_EXPIRED") {
+    // Notifications can arrive out of order, after a newer renewal.
+    if (!sub.expiryDate || expiresAt >= sub.expiryDate) {
+      if (sub.status === "Active") sub.status = "Expired";
+      sub.autoRenew = false;
+    }
+  } else if (
+    ["SUBSCRIBED", "DID_RENEW", "RENEWAL_EXTENDED", "OFFER_REDEEMED", "DID_CHANGE_RENEWAL_PREF"].includes(type) &&
+    expiresAt > new Date() &&
+    (!sub.expiryDate || expiresAt >= sub.expiryDate) &&
+    sub.status !== "Superseded"
+  ) {
+    const plan = await SubscriptionPlan.findOne({ appStoreProductId: transaction.productId });
+    if (plan) {
+      sub.plan = plan._id;
+      sub.planName = plan.name;
+      sub.amountCents = plan.priceCents;
+      sub.billing = plan.billingCycle;
+    }
+    sub.expiryDate = expiresAt;
+    sub.status = "Active";
+    if (type !== "DID_CHANGE_RENEWAL_PREF") {
+      sub.autoRenew = true;
+      sub.cancelAtPeriodEnd = false;
+    }
+
+    if (type === "DID_RENEW") {
+      await stripeService.recordSubscriptionPayment({
+        userId: sub.user.toString(),
+        amountCents: sub.amountCents,
+        transactionId: String(transaction.transactionId),
+        method: "IAP (Apple)",
+        description: `${sub.planName} auto-renewal`,
+      });
+    }
   }
 
+  await sub.save();
   return { received: true };
 }
 
-/** Google Play Real-Time Developer Notifications (RTDN) handler */
+/**
+ * Google Play Real-Time Developer Notifications, pushed by Pub/Sub. The message
+ * only says which purchase to look at; its state is always read from Google.
+ */
 export async function handleGoogleServerNotification(payload: any) {
-  const subNotification = payload?.subscriptionNotification;
-  if (subNotification) {
-    const notificationType = subNotification.notificationType;
-    console.log(`[GoogleWebhook] subscriptionNotification notificationType=${notificationType}`);
+  let message = payload;
+  if (typeof payload?.message?.data === "string") {
+    try {
+      message = JSON.parse(Buffer.from(payload.message.data, "base64").toString("utf8"));
+    } catch {
+      throw httpError("Unreadable message", 400);
+    }
   }
+
+  const purchaseToken = message?.subscriptionNotification?.purchaseToken;
+  if (typeof purchaseToken !== "string" || !purchaseToken) return { received: true };
+
+  const sub = await UserSubscription.findOne({
+    provider: "google",
+    providerSubscriptionId: purchaseToken,
+  }).populate("plan");
+  const productId = (sub?.plan as any)?.googlePlayProductId;
+  if (!sub || !productId || sub.status === "Superseded") return { received: true };
+
+  const state = await verifyGoogleSubscription(productId, purchaseToken);
+  // Google gave no usable answer, so nothing is known about the subscription.
+  if (!state.expiresAt) return { received: true };
+
+  const renewed = Boolean(
+    state.valid && state.transactionId && state.transactionId !== sub.transactionId
+  );
+
+  sub.expiryDate = state.expiresAt;
+  sub.autoRenew = Boolean(state.autoRenew);
+  sub.cancelAtPeriodEnd = !sub.autoRenew;
+  sub.status = state.valid ? "Active" : "Expired";
+  if (renewed) sub.transactionId = state.transactionId!;
+  await sub.save();
+
+  if (renewed) {
+    await stripeService.recordSubscriptionPayment({
+      userId: sub.user.toString(),
+      amountCents: sub.amountCents,
+      transactionId: state.transactionId!,
+      method: "IAP (Google)",
+      description: `${sub.planName} auto-renewal`,
+    });
+  }
+
   return { received: true };
 }

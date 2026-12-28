@@ -16,6 +16,8 @@ import { PlatformTransaction } from "../../models/platformTransaction.model.js";
 import { Withdrawal } from "../../models/withdrawal.model.js";
 import type { WithdrawalMethod, WithdrawalRole } from "../../models/withdrawal.model.js";
 import { User } from "../../models/user.model.js";
+import { settleWithdrawalInWallet } from "../wallet.service.js";
+import { stopRenewal } from "../stripe.service.js";
 import {
   escapeRegex,
   formatDisplayDate,
@@ -503,6 +505,9 @@ export async function cancelSubscriptionAdmin(id: string) {
   if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
   const sub = await UserSubscription.findById(id);
   if (!sub) throw httpError("Subscription not found", 404);
+  if (sub.status !== "Active") throw httpError("Only active subscriptions can be cancelled", 409);
+
+  if (sub.provider === "stripe") await stopRenewal(sub.providerSubscriptionId);
 
   sub.status = "Cancelled";
   sub.autoRenew = false;
@@ -796,11 +801,24 @@ export async function getWalletSummary() {
   const [completedAgg, pendingCount, coinAgg] = await Promise.all([
     PlatformTransaction.aggregate([
       { $match: { status: "Completed" } },
-      { $group: { _id: null, total: { $sum: "$amountCents" } } },
+      {
+        $group: {
+          _id: null,
+          total: {
+            $sum: {
+              $cond: [
+                { $in: ["$type", ["Withdrawal", "Refund"]] },
+                { $multiply: ["$amountCents", -1] },
+                "$amountCents",
+              ],
+            },
+          },
+        },
+      },
     ]),
     PlatformTransaction.countDocuments({ status: "Pending" }),
     PlatformTransaction.aggregate([
-      { $match: { status: "Completed" } },
+      { $match: { status: "Completed", type: { $ne: "Withdrawal" } } },
       { $group: { _id: null, coins: { $sum: "$coins" } } },
     ]),
   ]);
@@ -996,20 +1014,38 @@ export async function createWithdrawal(body: Record<string, unknown>) {
   return mapWithdrawal(withdrawal);
 }
 
-export async function approveWithdrawal(id: string, adminUserId?: string) {
+/** Moves a pending request on. Only one admin can win, so coins move once. */
+async function closeWithdrawal(
+  id: string,
+  change: { status: "Paid" | "Rejected"; rejectReason?: string },
+  adminUserId?: string
+) {
   if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
-  const w = await Withdrawal.findById(id);
-  if (!w) throw httpError("Withdrawal not found", 404);
-  if (w.status !== "Pending") {
-    throw httpError("Only pending withdrawals can be approved", 409);
+
+  const w = await Withdrawal.findOneAndUpdate(
+    { _id: id, status: "Pending" },
+    {
+      ...change,
+      processedAt: new Date(),
+      ...(adminUserId && mongoose.isValidObjectId(adminUserId)
+        ? { processedBy: adminUserId }
+        : {}),
+    },
+    { new: true }
+  );
+
+  if (!w) {
+    if (!(await Withdrawal.exists({ _id: id }))) throw httpError("Withdrawal not found", 404);
+    throw httpError("Only pending withdrawals can be changed", 409);
   }
 
-  w.status = "Paid";
-  w.processedAt = new Date();
-  if (adminUserId && mongoose.isValidObjectId(adminUserId)) {
-    w.processedBy = new mongoose.Types.ObjectId(adminUserId);
-  }
-  await w.save();
+  await settleWithdrawalInWallet(id, change.status === "Paid" ? "approve" : "reject");
+  return w;
+}
+
+/** Marks a withdrawal as paid. The money itself is sent outside the app. */
+export async function approveWithdrawal(id: string, adminUserId?: string) {
+  const w = await closeWithdrawal(id, { status: "Paid" }, adminUserId);
 
   await PlatformTransaction.create({
     user: w.user,
@@ -1018,12 +1054,13 @@ export async function approveWithdrawal(id: string, adminUserId?: string) {
     avatar: w.avatar,
     type: "Withdrawal",
     amountCents: w.amountCents,
+    coins: w.coins,
     method: w.method,
-    transactionId: w.transactionId,
+    transactionId: w.transactionId || `WD-${w._id}`,
     status: "Completed",
     description: `Withdrawal via ${w.method}`,
     metadata: { account: w.account, role: w.role },
-    occurredAt: w.processedAt,
+    occurredAt: w.processedAt ?? new Date(),
   });
 
   return mapWithdrawal(w);
@@ -1034,21 +1071,8 @@ export async function rejectWithdrawal(
   body: Record<string, unknown>,
   adminUserId?: string
 ) {
-  if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
-  const w = await Withdrawal.findById(id);
-  if (!w) throw httpError("Withdrawal not found", 404);
-  if (w.status !== "Pending") {
-    throw httpError("Only pending withdrawals can be rejected", 409);
-  }
-
-  w.status = "Rejected";
-  w.rejectReason = String(body.reason ?? "").trim();
-  w.processedAt = new Date();
-  if (adminUserId && mongoose.isValidObjectId(adminUserId)) {
-    w.processedBy = new mongoose.Types.ObjectId(adminUserId);
-  }
-  await w.save();
-  return mapWithdrawal(w);
+  const rejectReason = String(body.reason ?? "").trim();
+  return mapWithdrawal(await closeWithdrawal(id, { status: "Rejected", rejectReason }, adminUserId));
 }
 
 // ── Transactions (ledger) ────────────────────────────

@@ -29,6 +29,13 @@ async function getOrCreateStripeCustomer(userId: string): Promise<string | null>
   }
 }
 
+function cardSetupError(cause: any) {
+  console.error("[PaymentService] Stripe card setup failed:", cause?.message);
+  const err = new Error("Card setup is unavailable right now. Please try again later.");
+  (err as Error & { statusCode?: number }).statusCode = 502;
+  return err;
+}
+
 /** Create a Stripe SetupIntent for adding a card via Stripe SDK / Elements */
 export async function createSetupIntent(userId: string) {
   const customerId = await getOrCreateStripeCustomer(userId);
@@ -49,13 +56,7 @@ export async function createSetupIntent(userId: string) {
       publishableKey: STRIPE_PUBLISHABLE_KEY,
     };
   } catch (err: any) {
-    // Dev stub fallback
-    return {
-      clientSecret: `seti_dummy_${Date.now()}_secret_${Math.random().toString(36).slice(2)}`,
-      customerId: customerId || `cus_dummy_${Date.now()}`,
-      publishableKey: STRIPE_PUBLISHABLE_KEY || "pk_test_placeholder",
-      isDevStub: true,
-    };
+    throw cardSetupError(err);
   }
 }
 
@@ -80,12 +81,7 @@ export async function createSetupCheckoutSession(userId: string) {
       sessionId: session.id,
     };
   } catch (err: any) {
-    const fallbackUrl = `${baseUrl}/payment-setup-complete?user=${userId}`;
-    return {
-      url: fallbackUrl,
-      sessionId: `cs_stub_${Date.now()}`,
-      isDevStub: true,
-    };
+    throw cardSetupError(err);
   }
 }
 

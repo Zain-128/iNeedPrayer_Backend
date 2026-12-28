@@ -5,6 +5,10 @@ import { Group } from "../../models/group.model.js";
 import { Post } from "../../models/post.model.js";
 import { Report } from "../../models/report.model.js";
 import { LiveStreamSession } from "../../models/liveStreamSession.model.js";
+import {
+  UserSubscription,
+  activeSubscriptionFilter,
+} from "../../models/userSubscription.model.js";
 import { formatDisplayDate } from "./admin.helpers.js";
 
 function pctChange(current: number, previous: number) {
@@ -38,6 +42,8 @@ export async function getDashboardMetrics() {
     prayerRequests,
     prayersThisMonth,
     prayersLastMonth,
+    activeSubscriptions,
+    subscriptionsThisMonth,
   ] = await Promise.all([
     User.countDocuments({ role: { $ne: "admin" } }),
     User.countDocuments({
@@ -62,6 +68,11 @@ export async function getDashboardMetrics() {
       mode: "prayer",
       createdAt: { $gte: startLastMonth, $lt: endLastMonth },
     }),
+    UserSubscription.countDocuments(activeSubscriptionFilter()),
+    UserSubscription.countDocuments({
+      ...activeSubscriptionFilter(),
+      createdAt: { $gte: startThisMonth },
+    }),
   ]);
 
   return {
@@ -74,8 +85,10 @@ export async function getDashboardMetrics() {
       prayerRequests,
       prayerRequests - prayersThisMonth + prayersLastMonth
     ),
-    // Subscriptions not integrated yet — stub zeros matching UI card
-    activeSubscriptions: metric(0, 0),
+    activeSubscriptions: metric(
+      activeSubscriptions,
+      activeSubscriptions - subscriptionsThisMonth
+    ),
   };
 }
 
