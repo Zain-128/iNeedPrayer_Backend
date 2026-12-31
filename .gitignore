@@ -10,3 +10,9 @@ yarn.lock
 pnpm-lock.yaml
 bun.lockb
 bun.lock
+# Secret files: never commit
+*.zip
+*.p8
+*.pem
+*.jks
+keys/
