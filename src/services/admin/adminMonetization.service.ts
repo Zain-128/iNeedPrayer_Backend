@@ -492,13 +492,17 @@ export async function updateSubscription(
   if (body.paymentStatus !== undefined) {
     sub.paymentStatus = body.paymentStatus as SubscriptionPaymentStatus;
   }
-  if (body.status !== undefined) sub.status = body.status as SubscriptionStatus;
+  // Cancelling must also stop the Stripe renewal, so it goes through one place.
+  const isCancelling = body.status === "Cancelled" && sub.status === "Active";
+  if (body.status !== undefined && !isCancelling) {
+    sub.status = body.status as SubscriptionStatus;
+  }
   if (body.expiryDate !== undefined) {
     sub.expiryDate = body.expiryDate ? new Date(String(body.expiryDate)) : null;
   }
 
   await sub.save();
-  return getSubscription(id);
+  return isCancelling ? cancelSubscriptionAdmin(id) : getSubscription(id);
 }
 
 export async function cancelSubscriptionAdmin(id: string) {
@@ -591,7 +595,20 @@ export async function deleteSubscription(id: string) {
   if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
   const sub = await UserSubscription.findById(id);
   if (!sub) throw httpError("Subscription not found", 404);
-  if (sub.plan) {
+
+  if (sub.status === "Active" && !sub.cancelAtPeriodEnd) {
+    // Without the record nobody could stop these payments any more.
+    if (sub.provider === "apple" || sub.provider === "google") {
+      throw httpError(
+        "This subscription is billed by the app store. The user must cancel it there first.",
+        409
+      );
+    }
+    if (sub.provider === "stripe") await stopRenewal(sub.providerSubscriptionId);
+  }
+
+  // A cancelled subscription is already taken off the count.
+  if (sub.status === "Active" && sub.plan) {
     await SubscriptionPlan.updateOne(
       { _id: sub.plan, subscribersCount: { $gt: 0 } },
       { $inc: { subscribersCount: -1 } }
