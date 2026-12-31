@@ -61,6 +61,10 @@ router.get("/content", admin.listContent);
 router.get("/content/:id", admin.getContent);
 router.patch("/content/:id", admin.updateContent);
 router.delete("/content/:id", admin.deleteContent);
+
+// Comments of all posts, church and group posts included
+router.get("/comments", admin.listComments);
+router.delete("/comments/:id", admin.deleteComment);
 router.get("/prayer-requests", admin.listPrayerRequests);
 router.get("/praises", admin.listPraises);
 router.get("/live-streams", admin.listLiveStreams);

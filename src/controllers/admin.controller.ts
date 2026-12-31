@@ -6,6 +6,7 @@ import * as adminUsers from "../services/admin/adminUsers.service.js";
 import * as adminChurches from "../services/admin/adminChurches.service.js";
 import * as adminGroups from "../services/admin/adminGroups.service.js";
 import * as adminContent from "../services/admin/adminContent.service.js";
+import * as adminComments from "../services/admin/adminComments.service.js";
 import * as adminReports from "../services/admin/adminReports.service.js";
 import * as adminNotifications from "../services/admin/adminNotifications.service.js";
 import * as adminMonetization from "../services/admin/adminMonetization.service.js";
@@ -816,3 +817,7 @@ export const getNotificationSettings = respond(() =>
 export const updateNotificationSettings = respond((req) =>
   adminSettings.updateNotificationSettings(req.body ?? {}, req.userId)
 );
+
+// ── Comments of all posts ──
+export const listComments = respond((req) => adminComments.listComments(q(req)));
+export const deleteComment = respond((req) => adminComments.deleteComment(idOf(req)));
