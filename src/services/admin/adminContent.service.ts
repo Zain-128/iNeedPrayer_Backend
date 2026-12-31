@@ -10,6 +10,7 @@ import {
   listMeta,
   parsePageLimit,
 } from "./admin.helpers.js";
+import { postSource } from "./adminComments.service.js";
 
 function contentTypeLabel(mode: string) {
   if (mode === "praise") return "Praise";
@@ -86,13 +87,16 @@ export async function getContent(id: string) {
   if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
   const p = await Post.findById(id)
     .populate("author", "name email avatar")
+    .populate("church", "name")
+    .populate("group", "name")
     .lean();
   if (!p) throw httpError("Content not found", 404);
 
-  const comments = await Comment.find({ post: id, parentComment: null })
+  // Replies are included, so an admin sees everything people wrote.
+  const comments = await Comment.find({ post: id })
     .populate("author", "name email avatar")
     .sort({ createdAt: -1 })
-    .limit(50)
+    .limit(200)
     .lean();
 
   const reports = await Report.countDocuments({ post: id });
@@ -110,6 +114,7 @@ export async function getContent(id: string) {
     prays: p.praysCount ?? 0,
     reports,
     status: p.moderationStatus || "Published",
+    ...postSource(p),
     createdAt: formatDisplayDate(p.createdAt),
     commentsList: comments.map((c) => ({
       id: c._id.toString(),
@@ -117,6 +122,8 @@ export async function getContent(id: string) {
       userEmail: (c.author as { email?: string })?.email || "",
       avatar: (c.author as { avatar?: string })?.avatar || "",
       content: c.text,
+      image: c.image || "",
+      parentId: c.parentComment?.toString() ?? null,
       createdAt: formatDisplayDate(c.createdAt),
     })),
   };

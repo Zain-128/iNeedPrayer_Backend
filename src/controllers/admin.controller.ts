@@ -6,9 +6,16 @@ import * as adminUsers from "../services/admin/adminUsers.service.js";
 import * as adminChurches from "../services/admin/adminChurches.service.js";
 import * as adminGroups from "../services/admin/adminGroups.service.js";
 import * as adminContent from "../services/admin/adminContent.service.js";
+import * as adminComments from "../services/admin/adminComments.service.js";
 import * as adminReports from "../services/admin/adminReports.service.js";
 import * as adminNotifications from "../services/admin/adminNotifications.service.js";
 import * as adminMonetization from "../services/admin/adminMonetization.service.js";
+import * as adminEmailCampaigns from "../services/admin/adminEmailCampaigns.service.js";
+import * as adminAnnouncements from "../services/admin/adminAnnouncements.service.js";
+import * as adminEvents from "../services/admin/adminEvents.service.js";
+import * as adminPush from "../services/admin/adminPush.service.js";
+import * as adminSettings from "../services/admin/adminSettings.service.js";
+import * as adminSearch from "../services/admin/adminSearch.service.js";
 import { paramStr } from "../utils/routeParams.js";
 
 function handle(res: Response, err: unknown) {
@@ -561,7 +568,7 @@ export const listNotifications = async (req: AuthRequest, res: Response) => {
 export const broadcastNotification = async (req: AuthRequest, res: Response) => {
   try {
     return res.status(201).json(
-      await adminNotifications.broadcastNotification(req.body ?? {})
+      await adminNotifications.broadcastNotification(req.body ?? {}, req.userId)
     );
   } catch (err) {
     return handle(res, err);
@@ -716,3 +723,101 @@ export const rejectWithdrawal = respond((req) =>
 
 export const listTransactions = respond((req) => adminMonetization.listTransactions(q(req)));
 export const getTransaction = respond((req) => adminMonetization.getTransaction(idOf(req)));
+
+export const deleteSubscription = respond((req) =>
+  adminMonetization.deleteSubscription(idOf(req))
+);
+
+// ── Top-bar activity feed ──
+export const listActivityNotifications = respond((req) =>
+  adminNotifications.listActivityNotifications(q(req), String(req.userId))
+);
+export const markActivityRead = respond((req) =>
+  adminNotifications.markActivityRead(idOf(req), String(req.userId))
+);
+export const markAllActivitiesRead = respond((req) =>
+  adminNotifications.markAllActivitiesRead(String(req.userId))
+);
+
+// ── Global search ──
+export const globalSearch = respond((req) =>
+  adminSearch.globalSearch(String(req.query.q ?? ""), Number(req.query.limit) || 5)
+);
+
+// ── Email campaigns ──
+export const listEmailCampaigns = respond((req) => adminEmailCampaigns.listEmailCampaigns(q(req)));
+export const getEmailCampaign = respond((req) => adminEmailCampaigns.getEmailCampaign(idOf(req)));
+export const createEmailCampaign = respond(
+  (req) => adminEmailCampaigns.createEmailCampaign(req.body ?? {}, req.userId),
+  201
+);
+export const updateEmailCampaign = respond((req) =>
+  adminEmailCampaigns.updateEmailCampaign(idOf(req), req.body ?? {})
+);
+export const deleteEmailCampaign = respond((req) => adminEmailCampaigns.deleteEmailCampaign(idOf(req)));
+export const sendEmailCampaign = respond((req) => adminEmailCampaigns.sendEmailCampaign(idOf(req)));
+
+// ── Announcements ──
+export const listAnnouncements = respond((req) => adminAnnouncements.listAnnouncements(q(req)));
+export const getAnnouncement = respond((req) => adminAnnouncements.getAnnouncement(idOf(req)));
+export const createAnnouncement = respond(
+  (req) => adminAnnouncements.createAnnouncement(req.body ?? {}, req.userId),
+  201
+);
+export const updateAnnouncement = respond((req) =>
+  adminAnnouncements.updateAnnouncement(idOf(req), req.body ?? {})
+);
+export const deleteAnnouncement = respond((req) => adminAnnouncements.deleteAnnouncement(idOf(req)));
+export const publishAnnouncement = respond((req) => adminAnnouncements.publishAnnouncement(idOf(req)));
+export const archiveAnnouncement = respond((req) => adminAnnouncements.archiveAnnouncement(idOf(req)));
+
+// ── Events ──
+export const listEvents = respond((req) => adminEvents.listEvents(q(req)));
+export const getEvent = respond((req) => adminEvents.getEvent(idOf(req)));
+export const createEvent = respond(
+  (req) => adminEvents.createEvent(req.body ?? {}),
+  201
+);
+export const updateEvent = respond((req) =>
+  adminEvents.updateEvent(idOf(req), req.body ?? {})
+);
+export const deleteEvent = respond((req) => adminEvents.deleteEvent(idOf(req)));
+export const cancelEvent = respond((req) => adminEvents.cancelEvent(idOf(req)));
+
+// ── Push notifications ──
+export const listPushNotifications = respond((req) => adminPush.listPushNotifications(q(req)));
+export const getPushNotification = respond((req) => adminPush.getPushNotification(idOf(req)));
+export const createPushNotification = respond(
+  (req) => adminPush.createPushNotification(req.body ?? {}),
+  201
+);
+export const updatePushNotification = respond((req) =>
+  adminPush.updatePushNotification(idOf(req), req.body ?? {})
+);
+export const deletePushNotification = respond((req) => adminPush.deletePushNotification(idOf(req)));
+export const sendPushNotification = respond((req) => adminPush.sendPushNotification(idOf(req)));
+
+// ── Settings ──
+export const getSettings = respond((req) =>
+  adminSettings.getSettings(
+    typeof req.query.category === "string" ? req.query.category : undefined
+  )
+);
+export const updateSettings = respond((req) => {
+  const { category, ...updates } = req.body ?? {};
+  return adminSettings.updateSettings(
+    updates,
+    typeof category === "string" ? category : "general",
+    req.userId
+  );
+});
+export const getNotificationSettings = respond(() =>
+  adminSettings.getNotificationSettings()
+);
+export const updateNotificationSettings = respond((req) =>
+  adminSettings.updateNotificationSettings(req.body ?? {}, req.userId)
+);
+
+// ── Comments of all posts ──
+export const listComments = respond((req) => adminComments.listComments(q(req)));
+export const deleteComment = respond((req) => adminComments.deleteComment(idOf(req)));

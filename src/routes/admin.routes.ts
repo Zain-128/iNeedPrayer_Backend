@@ -61,6 +61,10 @@ router.get("/content", admin.listContent);
 router.get("/content/:id", admin.getContent);
 router.patch("/content/:id", admin.updateContent);
 router.delete("/content/:id", admin.deleteContent);
+
+// Comments of all posts, church and group posts included
+router.get("/comments", admin.listComments);
+router.delete("/comments/:id", admin.deleteComment);
 router.get("/prayer-requests", admin.listPrayerRequests);
 router.get("/praises", admin.listPraises);
 router.get("/live-streams", admin.listLiveStreams);
@@ -79,11 +83,20 @@ router.get("/notifications", admin.listNotifications);
 router.post("/notifications", admin.broadcastNotification);
 router.delete("/notifications/:id", admin.deleteNotification);
 
+// Top-bar activity feed. "read-all" must stay above ":id".
+router.get("/activity-notifications", admin.listActivityNotifications);
+router.patch("/activity-notifications/read-all", admin.markAllActivitiesRead);
+router.patch("/activity-notifications/:id/read", admin.markActivityRead);
+
+// Global search
+router.get("/search", admin.globalSearch);
+
 // Monetization - Subscription Plans (Dashboard)
 router.get("/subscription-plans", admin.listSubscriptionPlans);
 router.post("/subscription-plans", admin.createSubscriptionPlan);
 router.get("/subscription-plans/:id", admin.getSubscriptionPlan);
 router.put("/subscription-plans/:id", admin.updateSubscriptionPlan);
+router.patch("/subscription-plans/:id", admin.updateSubscriptionPlan);
 router.delete("/subscription-plans/:id", admin.deleteSubscriptionPlan);
 
 // Monetization - Subscriptions & Subscribers (Dashboard)
@@ -92,6 +105,8 @@ router.get("/subscriptions/stats", admin.subscriptionStats);
 router.get("/subscriptions/:id", admin.getSubscription);
 router.post("/subscriptions", admin.createSubscription);
 router.put("/subscriptions/:id", admin.updateSubscription);
+router.patch("/subscriptions/:id", admin.updateSubscription);
+router.delete("/subscriptions/:id", admin.deleteSubscription);
 router.post("/subscriptions/:id/cancel", admin.cancelSubscription);
 
 // Monetization - Donations, wallet, withdrawals, transactions
@@ -108,4 +123,44 @@ router.post("/withdrawals/:id/reject", admin.rejectWithdrawal);
 router.get("/transactions", admin.listTransactions);
 router.get("/transactions/:id", admin.getTransaction);
 
+// Email campaigns
+router.get("/email-campaigns", admin.listEmailCampaigns);
+router.post("/email-campaigns", admin.createEmailCampaign);
+router.get("/email-campaigns/:id", admin.getEmailCampaign);
+router.patch("/email-campaigns/:id", admin.updateEmailCampaign);
+router.delete("/email-campaigns/:id", admin.deleteEmailCampaign);
+router.post("/email-campaigns/:id/send", admin.sendEmailCampaign);
+
+// Announcements
+router.get("/announcements", admin.listAnnouncements);
+router.post("/announcements", admin.createAnnouncement);
+router.get("/announcements/:id", admin.getAnnouncement);
+router.patch("/announcements/:id", admin.updateAnnouncement);
+router.delete("/announcements/:id", admin.deleteAnnouncement);
+router.post("/announcements/:id/publish", admin.publishAnnouncement);
+router.post("/announcements/:id/archive", admin.archiveAnnouncement);
+
+// Events
+router.get("/events", admin.listEvents);
+router.post("/events", admin.createEvent);
+router.get("/events/:id", admin.getEvent);
+router.patch("/events/:id", admin.updateEvent);
+router.delete("/events/:id", admin.deleteEvent);
+router.post("/events/:id/cancel", admin.cancelEvent);
+
+// Push Notifications
+router.get("/push-notifications", admin.listPushNotifications);
+router.post("/push-notifications", admin.createPushNotification);
+router.get("/push-notifications/:id", admin.getPushNotification);
+router.patch("/push-notifications/:id", admin.updatePushNotification);
+router.delete("/push-notifications/:id", admin.deletePushNotification);
+router.post("/push-notifications/:id/send", admin.sendPushNotification);
+
+// Settings
+router.get("/settings", admin.getSettings);
+router.patch("/settings", admin.updateSettings);
+router.get("/settings/notifications", admin.getNotificationSettings);
+router.patch("/settings/notifications", admin.updateNotificationSettings);
+
 export default router;
+

@@ -214,12 +214,21 @@ export async function deleteComment(commentId: string, userId: string) {
   if (!c) throw httpError("Comment not found", 404);
   if (c.author.toString() !== userId) throw httpError("Not allowed", 403);
 
+  await removeComment(commentId);
+}
+
+/** Deletes a comment with its replies. The caller checks who may do this. */
+export async function removeComment(commentId: string) {
+  const c = await Comment.findById(commentId);
+  if (!c) throw httpError("Comment not found", 404);
+
   const post = await Post.findById(c.post);
   const removed = await deleteSubtree(c._id);
   if (post) {
     post.commentsCount = Math.max(0, post.commentsCount - removed);
     await post.save();
   }
+  return removed;
 }
 
 export async function togglePray(commentId: string, userId: string) {
