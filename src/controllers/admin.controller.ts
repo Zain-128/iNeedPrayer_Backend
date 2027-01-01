@@ -16,6 +16,7 @@ import * as adminEvents from "../services/admin/adminEvents.service.js";
 import * as adminPush from "../services/admin/adminPush.service.js";
 import * as adminSettings from "../services/admin/adminSettings.service.js";
 import * as adminSearch from "../services/admin/adminSearch.service.js";
+import * as website from "../services/website.service.js";
 import { paramStr } from "../utils/routeParams.js";
 
 function handle(res: Response, err: unknown) {
@@ -743,6 +744,11 @@ export const markAllActivitiesRead = respond((req) =>
 export const globalSearch = respond((req) =>
   adminSearch.globalSearch(String(req.query.q ?? ""), Number(req.query.limit) || 5)
 );
+
+// ── Website forms ──
+export const listWebsiteContacts = respond((req) => website.listContacts(q(req)));
+export const listWebsiteSubscribers = respond((req) => website.listSubscribers(q(req)));
+export const removeWebsiteSubscriber = respond((req) => website.removeSubscriber(idOf(req)));
 
 // ── Email campaigns ──
 export const listEmailCampaigns = respond((req) => adminEmailCampaigns.listEmailCampaigns(q(req)));

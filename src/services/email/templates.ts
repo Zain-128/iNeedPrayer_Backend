@@ -333,3 +333,48 @@ export function campaignEmail(opts: {
     paragraphs: opts.message.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean),
   });
 }
+
+/* ─── Website forms ─── */
+
+export function websiteContactTeamEmail(opts: {
+  id: string;
+  name: string;
+  email: string;
+  subject: string;
+  message: string;
+}): EmailContent {
+  return layout({
+    // The id keeps two messages from the same person from looking like duplicates.
+    subject: `${opts.subject}: ${opts.name} (${opts.id.slice(-6)})`,
+    paragraphs: ["A new message came in from the website contact form.", opts.message],
+    rows: [
+      ["Name", opts.name],
+      ["Email", opts.email],
+      ["Subject", opts.subject],
+    ],
+    footerNote: "Reply to this email to answer them directly.",
+  });
+}
+
+export function websiteContactReceivedEmail(opts: { name: string; subject: string }): EmailContent {
+  return layout({
+    subject: "We received your message",
+    name: opts.name,
+    paragraphs: [
+      `Thank you for writing to ${BRAND}. We received your message about "${opts.subject}" and our team will read it.`,
+      "To add anything, reply to this email.",
+    ],
+    footerNote: "If you did not write to us, you can ignore this email.",
+  });
+}
+
+export function websiteSubscribedEmail(): EmailContent {
+  return layout({
+    subject: `You're on the ${BRAND} list`,
+    paragraphs: [
+      `Thank you for signing up. We will email you with beta updates, launch announcements and important news about ${BRAND}.`,
+    ],
+    footerNote:
+      "If you did not sign up, or want to leave the list, reply to this email and we will remove you.",
+  });
+}
