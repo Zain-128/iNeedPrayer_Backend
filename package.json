@@ -11,7 +11,7 @@
   "module": "ESNext",
   "type": "module",
   "scripts": {
-    "build": "echo 'Using precompiled dist'",
+    "build": "tsc",
     "build:tsc": "tsc",
     "start": "node dist/server.js",
     "dev": "tsx watch server.ts",
