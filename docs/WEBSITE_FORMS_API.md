@@ -43,6 +43,7 @@ Both forms accept a hidden `company` field. When it is filled in, the sender is 
 
 - `GET /api/admin/website/contacts?page=1&limit=20&search=`
 - `GET /api/admin/website/subscribers?page=1&limit=20&search=`
+- `DELETE /api/admin/website/subscribers/:id`
 
 ## Server settings
 

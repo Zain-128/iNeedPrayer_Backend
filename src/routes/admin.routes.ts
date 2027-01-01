@@ -134,6 +134,7 @@ router.post("/email-campaigns/:id/send", admin.sendEmailCampaign);
 // Website forms
 router.get("/website/contacts", admin.listWebsiteContacts);
 router.get("/website/subscribers", admin.listWebsiteSubscribers);
+router.delete("/website/subscribers/:id", admin.removeWebsiteSubscriber);
 
 // Announcements
 router.get("/announcements", admin.listAnnouncements);

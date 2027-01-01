@@ -748,6 +748,7 @@ export const globalSearch = respond((req) =>
 // ── Website forms ──
 export const listWebsiteContacts = respond((req) => website.listContacts(q(req)));
 export const listWebsiteSubscribers = respond((req) => website.listSubscribers(q(req)));
+export const removeWebsiteSubscriber = respond((req) => website.removeSubscriber(idOf(req)));
 
 // ── Email campaigns ──
 export const listEmailCampaigns = respond((req) => adminEmailCampaigns.listEmailCampaigns(q(req)));

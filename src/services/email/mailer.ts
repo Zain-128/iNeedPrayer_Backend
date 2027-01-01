@@ -403,7 +403,8 @@ async function processQueueLoop(): Promise<void> {
 export function queueEmail(
   to: string | null | undefined,
   content: EmailContent,
-  opts: { maxAttempts?: number; replyTo?: string } = {}
+  maxAttempts = 2,
+  replyTo?: string
 ): void {
   const recipient = to?.trim().toLowerCase();
   if (!recipient || !isDeliverableEmail(recipient)) {
@@ -426,9 +427,9 @@ export function queueEmail(
   emailQueue.push({
     to: recipient,
     content,
-    replyTo: opts.replyTo,
+    replyTo,
     attempts: 0,
-    maxAttempts: Math.min(3, Math.max(1, opts.maxAttempts ?? 2)),
+    maxAttempts: Math.min(3, Math.max(1, maxAttempts)),
     queuedAt: Date.now(),
   });
 

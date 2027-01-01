@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import { WebsiteContact } from "../models/websiteContact.model.js";
 import { WebsiteSubscriber } from "../models/websiteSubscriber.model.js";
 import { escapeRegex, httpError, listMeta, parsePageLimit } from "./admin/admin.helpers.js";
@@ -64,11 +65,10 @@ export async function submitContact(body: Record<string, unknown>) {
   queueEmail(
     mailbox,
     websiteContactTeamEmail({ id: saved.id, name, email, subject, message }),
-    { replyTo: email }
+    2,
+    email
   );
-  queueEmail(email, websiteContactReceivedEmail({ name: firstName, subject }), {
-    replyTo: mailbox,
-  });
+  queueEmail(email, websiteContactReceivedEmail({ name: firstName, subject }), 2, mailbox);
 }
 
 export async function subscribe(body: Record<string, unknown>) {
@@ -135,4 +135,11 @@ export async function listSubscribers(query: Record<string, unknown>) {
     })),
     meta: listMeta(page, limit, total),
   };
+}
+
+export async function removeSubscriber(id: string) {
+  if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
+  const result = await WebsiteSubscriber.deleteOne({ _id: id });
+  if (!result.deletedCount) throw httpError("Subscriber not found", 404);
+  return { message: "Deleted", id };
 }
