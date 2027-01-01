@@ -2,7 +2,8 @@ import mongoose from "mongoose";
 import { EmailCampaign } from "../../models/emailCampaign.model.js";
 import type { EmailCampaignStatus } from "../../models/emailCampaign.model.js";
 import { User } from "../../models/user.model.js";
-import { UserSubscription } from "../../models/userSubscription.model.js";
+import { audienceUserIds } from "../audience.service.js";
+import { claimEmailCampaign, deliverEmailCampaign } from "../email/campaignSender.service.js";
 import {
   escapeRegex,
   formatDisplayDate,
@@ -52,17 +53,7 @@ function mapCampaign(c: {
 }
 
 async function countAudience(audience?: string) {
-  const filter: Record<string, unknown> = {
-    role: { $ne: "admin" },
-    status: { $ne: "blocked" },
-  };
-  if (audience === "Premium Users") {
-    const activeUserIds = await UserSubscription.find({ status: "Active" }).distinct(
-      "user"
-    );
-    return activeUserIds.length;
-  }
-  return User.countDocuments(filter);
+  return (await audienceUserIds(audience, { forEmail: true })).length;
 }
 
 export async function listEmailCampaigns(query: Record<string, unknown>) {
@@ -179,28 +170,13 @@ export async function deleteEmailCampaign(id: string) {
 
 export async function sendEmailCampaign(id: string) {
   if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
-  const c = await EmailCampaign.findById(id);
-  if (!c) throw httpError("Campaign not found", 404);
-  if (c.status === "Sent") throw httpError("Campaign already sent", 409);
-
-  c.status = "Sending";
-  await c.save();
-
-  try {
-    c.recipients = await countAudience(c.audience);
-    c.status = "Sent";
-    c.sentAt = new Date();
-    c.openRate = "0%";
-    c.clickRate = "0%";
-    await c.save();
-    return {
-      ...mapCampaign(c),
-      message:
-        "Campaign marked as sent. Connect an email provider (SendGrid, SES, etc.) for real delivery.",
-    };
-  } catch (e) {
-    c.status = "Failed";
-    await c.save();
-    throw e;
+  const existing = await EmailCampaign.findById(id).lean();
+  if (!existing) throw httpError("Campaign not found", 404);
+  const claimed = await claimEmailCampaign(id);
+  if (!claimed) {
+    throw httpError(`Campaign is ${existing.status}; only Draft or Scheduled campaigns can be sent`, 409);
   }
+  // Sending goes on in the background; the dashboard sees the status change to Sent or Failed.
+  void deliverEmailCampaign(id);
+  return { ...mapCampaign(claimed), message: "Sending started. Refresh to see the result." };
 }

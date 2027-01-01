@@ -16,6 +16,7 @@ export interface IUser {
   followingCount: number;
   postsCount: number;
   role: "user" | "admin";
+  emailOptOut?: boolean;
   status: "active" | "inactive" | "blocked";
   blockedReason: string;
   blockedAt: Date | null;
@@ -64,6 +65,7 @@ const userSchema = new mongoose.Schema<IUser>(
     followersCount: { type: Number, default: 0 },
     followingCount: { type: Number, default: 0 },
     postsCount: { type: Number, default: 0 },
+    emailOptOut: { type: Boolean, default: false },
     role: {
       type: String,
       enum: ["user", "admin"],

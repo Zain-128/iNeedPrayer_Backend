@@ -3,6 +3,16 @@ import { User } from "../../models/user.model.js";
 import { Post } from "../../models/post.model.js";
 import { GroupMember } from "../../models/groupMember.model.js";
 import { ChurchFollow } from "../../models/churchFollow.model.js";
+import { Comment } from "../../models/comment.model.js";
+import { PostReaction } from "../../models/postReaction.model.js";
+import { CommentReaction } from "../../models/commentReaction.model.js";
+import { UserFollow } from "../../models/userFollow.model.js";
+import { UserBlock } from "../../models/userBlock.model.js";
+import { FriendRequest } from "../../models/friendRequest.model.js";
+import { ChurchMember } from "../../models/churchMember.model.js";
+import { Church } from "../../models/church.model.js";
+import { Group } from "../../models/group.model.js";
+import { UserSubscription, activeSubscriptionFilter } from "../../models/userSubscription.model.js";
 import {
   escapeRegex,
   formatDisplayDate,
@@ -10,6 +20,42 @@ import {
   listMeta,
   parsePageLimit,
 } from "./admin.helpers.js";
+
+/** Plan name of the active subscription of each user, for the users that have one. */
+async function activePlans(userIds: mongoose.Types.ObjectId[]) {
+  const subs = await UserSubscription.find({
+    ...activeSubscriptionFilter(),
+    user: { $in: userIds },
+  })
+    .sort({ createdAt: -1 })
+    .select("user planName billing")
+    .lean();
+  const map = new Map<string, string>();
+  for (const s of subs) {
+    const key = String(s.user);
+    if (!map.has(key)) map.set(key, s.planName || s.billing || "Premium");
+  }
+  return map;
+}
+
+/** Days in a row, up to today (or yesterday if nothing yet today), with a prayer request. */
+async function prayerStreakOf(userId: string) {
+  const since = new Date(Date.now() - 400 * 86_400_000);
+  const rows = await Post.aggregate<{ _id: string }>([
+    { $match: { author: new mongoose.Types.ObjectId(userId), mode: "prayer", createdAt: { $gte: since } } },
+    { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } } } },
+  ]);
+  const days = new Set(rows.map((r) => r._id));
+  const day = (d: Date) => d.toISOString().slice(0, 10);
+  const cursor = new Date();
+  if (!days.has(day(cursor))) cursor.setUTCDate(cursor.getUTCDate() - 1);
+  let streak = 0;
+  while (days.has(day(cursor))) {
+    streak++;
+    cursor.setUTCDate(cursor.getUTCDate() - 1);
+  }
+  return streak;
+}
 
 export async function listUsers(query: Record<string, unknown>) {
   const { page, limit, skip } = parsePageLimit(query);
@@ -45,6 +91,9 @@ export async function listUsers(query: Record<string, unknown>) {
     ]),
   ]);
 
+  const plans = await activePlans(users.map((u) => u._id as mongoose.Types.ObjectId));
+  const premiumUsers = (await UserSubscription.distinct("user", activeSubscriptionFilter())).length;
+
   const statusCounts = { active: 0, inactive: 0, blocked: 0, total: 0 };
   for (const row of stats) {
     statusCounts.total += row.count;
@@ -57,7 +106,7 @@ export async function listUsers(query: Record<string, unknown>) {
     id: u._id.toString(),
     name: u.name,
     email: u.email,
-    plan: "Free" as const,
+    plan: plans.get(String(u._id)) ?? "Free",
     status:
       u.status === "blocked"
         ? ("Blocked" as const)
@@ -76,7 +125,7 @@ export async function listUsers(query: Record<string, unknown>) {
     stats: {
       totalUsers: statusCounts.total,
       activeUsers: statusCounts.active,
-      premiumUsers: 0,
+      premiumUsers,
       blockedUsers: statusCounts.blocked,
     },
   };
@@ -97,6 +146,9 @@ export async function getUser(userId: string) {
       .lean(),
   ]);
 
+  const plan = (await activePlans([u._id as mongoose.Types.ObjectId])).get(userId) ?? "Free";
+  const prayerStreak = await prayerStreakOf(userId);
+
   return {
     id: u._id.toString(),
     name: u.name,
@@ -110,7 +162,7 @@ export async function getUser(userId: string) {
     state: u.state ?? "",
     country: u.country ?? "",
     role: "User",
-    plan: "Free",
+    plan,
     status:
       u.status === "blocked"
         ? "Blocked"
@@ -119,10 +171,10 @@ export async function getUser(userId: string) {
           : "Active",
     userId: u._id.toString(),
     loginType: u.socialLoginProvider ? String(u.socialLoginProvider) : "email",
-    subscription: "Free",
+    subscription: plan,
     lastActive: formatDisplayDate(u.updatedAt),
     joinedDate: formatDisplayDate(u.createdAt),
-    prayerStreak: 0,
+    prayerStreak,
     counts: {
       prayerRequests: u.postsCount ?? 0,
       prayersGiven: 0,
@@ -193,8 +245,49 @@ export async function unblockUser(userId: string) {
 export async function deleteUser(userId: string) {
   const u = await User.findById(userId);
   if (!u || u.role === "admin") throw httpError("User not found", 404);
+  const uid = u._id;
+
+  // The user's posts, and every comment and reply under them, go with the account.
+  const postIds = await Post.find({ author: uid }).distinct("_id");
+  let commentIds = await Comment.find({
+    $or: [{ post: { $in: postIds } }, { author: uid }],
+  }).distinct("_id");
+  // Replies by other people to these comments go too.
+  let frontier = commentIds;
+  while (frontier.length) {
+    frontier = await Comment.find({ parentComment: { $in: frontier } }).distinct("_id");
+    commentIds = commentIds.concat(frontier);
+  }
+  const affectedPosts = await Comment.find({ _id: { $in: commentIds } }).distinct("post");
+
+  await CommentReaction.deleteMany({ comment: { $in: commentIds } });
+  await Comment.deleteMany({ _id: { $in: commentIds } });
+  await PostReaction.deleteMany({ post: { $in: postIds } });
+  await Post.deleteMany({ _id: { $in: postIds } });
+  // Recount comments on the posts of other people that lost comments.
+  for (const pid of affectedPosts) {
+    const count = await Comment.countDocuments({ post: pid });
+    await Post.updateOne({ _id: pid }, { commentsCount: count });
+  }
+
+  // Follows, blocks, friend requests and memberships.
+  await UserFollow.deleteMany({ $or: [{ follower: uid }, { following: uid }] });
+  await UserBlock.deleteMany({ $or: [{ blocker: uid }, { blocked: uid }] });
+  await FriendRequest.deleteMany({ $or: [{ from: uid }, { to: uid }] });
+  await PostReaction.deleteMany({ user: uid });
+  await CommentReaction.deleteMany({ user: uid });
+  await ChurchFollow.deleteMany({ user: uid });
+
+  const churchMembers = await ChurchMember.find({ user: uid }).distinct("church");
+  await ChurchMember.deleteMany({ user: uid });
+  await Church.updateMany({ _id: { $in: churchMembers } }, { $inc: { memberCount: -1 } });
+
+  const groupMembers = await GroupMember.find({ user: uid }).distinct("group");
+  await GroupMember.deleteMany({ user: uid });
+  await Group.updateMany({ _id: { $in: groupMembers } }, { $inc: { memberCount: -1 } });
+
   await u.deleteOne();
-  return { message: "User deleted", id: userId };
+  return { message: "User deleted", id: userId, removedPosts: postIds.length };
 }
 
 export async function searchUsers(q: string, limit = 20) {

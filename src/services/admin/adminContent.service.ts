@@ -3,6 +3,9 @@ import { Post } from "../../models/post.model.js";
 import { Comment } from "../../models/comment.model.js";
 import { Report } from "../../models/report.model.js";
 import { LiveStreamSession } from "../../models/liveStreamSession.model.js";
+import { endSessionAsAdmin } from "../liveStream.service.js";
+import { deleteObjectFromB2 } from "../../utils/b2Storage.js";
+import { AGORA_RECORDING_BUCKET, AGORA_RECORDING_PUBLIC_BASE_URL } from "../../contants.js";
 import {
   escapeRegex,
   formatDisplayDate,
@@ -190,6 +193,39 @@ export async function listPraises(query: Record<string, unknown>) {
   return listContent({ ...query, type: "Praise" });
 }
 
+/** Reports about a live session: new ones link by id, older ones keep "session:<id>" in otherText. */
+function liveReportFilter(id: mongoose.Types.ObjectId) {
+  return { $or: [{ liveSession: id }, { otherText: `session:${id.toString()}` }] };
+}
+
+function liveFields(s: Record<string, any>, reports: number) {
+  const host = s.hostUserId as { name?: string; email?: string; avatar?: string } | null;
+  const church = s.churchId as { name?: string } | null;
+  const group = s.groupId as { name?: string } | null;
+  const end = s.endedAt ? new Date(s.endedAt).getTime() : Date.now();
+  const mins = Math.max(0, Math.floor((end - new Date(s.startedAt).getTime()) / 60000));
+  return {
+    id: String(s._id),
+    title: s.title,
+    hostName: host?.name || "",
+    hostEmail: host?.email || "",
+    avatar: host?.avatar || "",
+    type: "Video" as const,
+    scope: s.churchId ? ("church" as const) : ("group" as const),
+    churchName: church?.name || "—",
+    groupName: group?.name || "",
+    viewers: s.viewerCount ?? 0,
+    peakViewers: s.peakViewerCount ?? 0,
+    likes: s.likeCount ?? 0,
+    duration: `${mins} min`,
+    replayUrl: s.replayUrl || "",
+    recordingStatus: s.recordingStatus || "none",
+    reports,
+    status: s.status === "live" ? "Live" : "Ended",
+    scheduledAt: formatDisplayDate(s.startedAt),
+  };
+}
+
 export async function listLiveStreams(query: Record<string, unknown>) {
   const { page, limit, skip } = parsePageLimit(query);
   const filter: Record<string, unknown> = {};
@@ -207,33 +243,19 @@ export async function listLiveStreams(query: Record<string, unknown>) {
     LiveStreamSession.find(filter)
       .populate("hostUserId", "name email avatar")
       .populate("churchId", "name")
+      .populate("groupId", "name")
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
       .lean(),
   ]);
 
+  const reportCounts = await Promise.all(
+    docs.map((s) => Report.countDocuments(liveReportFilter(s._id as mongoose.Types.ObjectId)))
+  );
+
   return {
-    data: docs.map((s) => {
-      const durationMs = s.endedAt
-        ? new Date(s.endedAt).getTime() - new Date(s.startedAt).getTime()
-        : Date.now() - new Date(s.startedAt).getTime();
-      const mins = Math.max(0, Math.floor(durationMs / 60000));
-      return {
-        id: s._id.toString(),
-        title: s.title,
-        hostName: (s.hostUserId as { name?: string })?.name || "",
-        hostEmail: (s.hostUserId as { email?: string })?.email || "",
-        avatar: (s.hostUserId as { avatar?: string })?.avatar || "",
-        type: "Video" as const,
-        churchName: (s.churchId as { name?: string })?.name || "—",
-        viewers: s.viewerCount ?? 0,
-        duration: `${mins} min`,
-        reports: 0,
-        status: s.status === "live" ? "Live" : "Ended",
-        scheduledAt: formatDisplayDate(s.startedAt),
-      };
-    }),
+    data: docs.map((s, i) => liveFields(s as Record<string, any>, reportCounts[i])),
     meta: listMeta(page, limit, total),
   };
 }
@@ -243,31 +265,53 @@ export async function getLiveStream(id: string) {
   const s = await LiveStreamSession.findById(id)
     .populate("hostUserId", "name email avatar")
     .populate("churchId", "name")
+    .populate("groupId", "name")
     .lean();
   if (!s) throw httpError("Live stream not found", 404);
-
-  return {
-    id: s._id.toString(),
-    title: s.title,
-    hostName: (s.hostUserId as { name?: string })?.name || "",
-    hostEmail: (s.hostUserId as { email?: string })?.email || "",
-    avatar: (s.hostUserId as { avatar?: string })?.avatar || "",
-    type: "Video",
-    churchName: (s.churchId as { name?: string })?.name || "—",
-    viewers: s.viewerCount ?? 0,
-    status: s.status === "live" ? "Live" : "Ended",
-    scheduledAt: formatDisplayDate(s.startedAt),
-    participants: [],
-  };
+  const reports = await Report.countDocuments(liveReportFilter(s._id as mongoose.Types.ObjectId));
+  return { ...liveFields(s as Record<string, any>, reports), participants: [] };
 }
 
 export async function endLiveStream(id: string, adminId: string) {
+  if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
+  const exists = await LiveStreamSession.exists({ _id: id });
+  if (!exists) throw httpError("Live stream not found", 404);
+  const { alreadyEnded } = await endSessionAsAdmin(id, adminId);
+  if (alreadyEnded) return { id, status: "Ended", message: "Already ended" };
+  return { id, status: "Ended", message: "Live stream ended" };
+}
+
+/**
+ * Deletes a live stream's replay. The file is removed from the bucket only when its
+ * address is under the recording's public base URL; otherwise just the link is cleared.
+ */
+export async function deleteLiveRecording(id: string) {
+  if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
   const s = await LiveStreamSession.findById(id);
   if (!s) throw httpError("Live stream not found", 404);
-  if (s.status === "ended") return { id, status: "Ended", message: "Already ended" };
-  s.status = "ended";
-  s.endedAt = new Date();
-  s.endedBy = new mongoose.Types.ObjectId(adminId);
+  if (s.status === "live") throw httpError("End the live stream before deleting its recording", 409);
+  if (!s.replayUrl && (!s.recordingStatus || s.recordingStatus === "none")) {
+    throw httpError("This live stream has no recording", 404);
+  }
+
+  let storageDeleted = false;
+  const base = AGORA_RECORDING_PUBLIC_BASE_URL;
+  if (s.replayUrl && base && s.replayUrl.startsWith(`${base}/`) && AGORA_RECORDING_BUCKET) {
+    const key = decodeURI(s.replayUrl.slice(base.length + 1).split("?")[0]);
+    try {
+      await deleteObjectFromB2(AGORA_RECORDING_BUCKET, key);
+      storageDeleted = true;
+    } catch (err) {
+      // Keep the link so the delete can be tried again.
+      console.error("[admin] deleting recording failed:", err);
+      throw httpError("The recording could not be deleted from storage. Try again.", 502);
+    }
+  }
+
+  s.replayUrl = null;
+  s.recordingStatus = "none";
+  s.recordingSid = null;
+  s.recordingResourceId = null;
   await s.save();
-  return { id, status: "Ended", message: "Live stream ended" };
+  return { message: "Recording deleted", id, storageDeleted };
 }

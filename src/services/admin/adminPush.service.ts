@@ -1,3 +1,7 @@
+import mongoose from "mongoose";
+import { audienceUserIds } from "../audience.service.js";
+import { sendPushToUsers } from "../push.service.js";
+import { getNotificationSettings } from "./adminSettings.service.js";
 import { PushNotification } from "../../models/pushNotification.model.js";
 import {
   parsePageLimit,
@@ -118,13 +122,70 @@ export async function deletePushNotification(id: string) {
   return { message: "Push notification deleted", id };
 }
 
-export async function sendPushNotification(id: string) {
-  const doc = await PushNotification.findByIdAndUpdate(
-    id,
-    { status: "Sent", sentAt: new Date() },
+/** Quiet hours are in UTC, e.g. 22:00 to 07:00. Scheduled pushes wait until they end. */
+export function inQuietHours(now: Date, start?: unknown, end?: unknown) {
+  const re = /^([01]\d|2[0-3]):([0-5]\d)$/;
+  if (typeof start !== "string" || typeof end !== "string" || !re.test(start) || !re.test(end)) return false;
+  const minutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const cur = now.getUTCHours() * 60 + now.getUTCMinutes();
+  const from = minutes(start);
+  const to = minutes(end);
+  if (from === to) return false;
+  return from < to ? cur >= from && cur < to : cur >= from || cur < to;
+}
+
+/**
+ * Sends one push notification to its audience. Claimed first, so it goes out once.
+ * Respects the notification settings: pushEnabled, and quiet hours for scheduled sends.
+ */
+export async function dispatchPushNotification(id: string, opts: { scheduled?: boolean } = {}) {
+  if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
+  const settings = await getNotificationSettings();
+  if (settings.pushEnabled === false) {
+    throw httpError("Push notifications are turned off in the notification settings", 409);
+  }
+  if (opts.scheduled && inQuietHours(new Date(), settings.quietHoursStart, settings.quietHoursEnd)) {
+    return null; // try again on the next minute
+  }
+
+  const claimed = await PushNotification.findOneAndUpdate(
+    { _id: id, status: { $in: ["Draft", "Scheduled"] } },
+    { status: "Sending" },
     { new: true }
-  ).lean();
-  if (!doc) throw httpError("Push notification not found", 404);
-  // TODO: integrate FCM / APNs here to actually deliver
-  return mapPush(doc);
+  );
+  if (!claimed) {
+    const exists = await PushNotification.exists({ _id: id });
+    if (!exists) throw httpError("Push notification not found", 404);
+    throw httpError("This push notification was already sent or is being sent", 409);
+  }
+
+  try {
+    const ids = await audienceUserIds(claimed.audience);
+    const result = await sendPushToUsers(ids, {
+      title: claimed.title,
+      body: claimed.message ?? "",
+      data: claimed.deepLink ? { deepLink: claimed.deepLink } : {},
+    });
+    if (!result.configured) {
+      claimed.status = "Failed";
+      await claimed.save();
+      throw httpError("Push is not configured on the server: the Google service account is missing", 503);
+    }
+    claimed.recipients = result.sent;
+    // Devices that could not be reached count as failures; no registered devices is not a failure.
+    claimed.status = result.failed > 0 && result.sent === 0 ? "Failed" : "Sent";
+    claimed.sentAt = new Date();
+    await claimed.save();
+    return { ...mapPush(claimed.toObject()), delivered: result.sent, failedDevices: result.failed };
+  } catch (err) {
+    if (claimed.status === "Sending") {
+      claimed.status = "Failed";
+      await claimed.save();
+    }
+    throw err;
+  }
+}
+
+export async function sendPushNotification(id: string) {
+  return dispatchPushNotification(id);
 }

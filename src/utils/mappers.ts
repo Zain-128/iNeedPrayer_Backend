@@ -27,7 +27,9 @@ export function normalizeMediaUrl(url?: string | null): string {
   return trimmed;
 }
 
-export function mapAuthor(u: LeanUser) {
+export function mapAuthor(u: LeanUser | null | undefined) {
+  // The account was deleted; keep the post or comment but show a placeholder.
+  if (!u) return { id: "", name: "Deleted user", avatar: "" };
   const location =
     [u.city, u.state, u.country].filter(Boolean).join(", ") || undefined;
   return {

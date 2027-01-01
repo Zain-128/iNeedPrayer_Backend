@@ -2,10 +2,10 @@ import Stripe from "stripe";
 import {
   STRIPE_SECRET_KEY,
   STRIPE_WEBHOOK_SECRET,
-  COINS_PACKAGES,
   PUBLIC_BASE_URL,
 } from "../contants.js";
 import { User } from "../models/user.model.js";
+import { loadCoinPackages } from "./coinPackages.service.js";
 import { UserCoins, CoinPurchase } from "../models/coins.model.js";
 import {
   UserSubscription,
@@ -134,11 +134,12 @@ export async function createSubscriptionCheckout(
 /* ─── Coins Checkout ─── */
 
 export async function createCoinsCheckout(userId: string, packageSelector: number | string) {
-  let pkg: (typeof COINS_PACKAGES)[number] | undefined;
+  const packages = await loadCoinPackages({ activeOnly: true });
+  let pkg: (typeof packages)[number] | undefined;
   if (typeof packageSelector === "number") {
-    pkg = COINS_PACKAGES[packageSelector];
+    pkg = packages.find((p) => p.index === packageSelector);
   } else {
-    pkg = COINS_PACKAGES.find(
+    pkg = packages.find(
       (p) =>
         p.stripePriceId === packageSelector ||
         p.stripeProductId === packageSelector
@@ -665,8 +666,9 @@ export async function createCustomCoinsCheckout(userId: string, coinsRaw: number
 }
 
 export async function getCoinsPackages() {
-  return COINS_PACKAGES.map((p, i) => ({
-    index: i,
+  const packages = await loadCoinPackages({ activeOnly: true });
+  return packages.map((p) => ({
+    index: p.index,
     name: p.name ?? p.label,
     coins: p.coins,
     baseCoins: p.baseCoins ?? p.coins,

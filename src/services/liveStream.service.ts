@@ -542,6 +542,7 @@ async function flushViewerCountsToDb() {
     Array.from(batch.entries()).map(([sessionId, count]) =>
       LiveStreamSession.findByIdAndUpdate(sessionId, {
         viewerCount: Math.max(0, count),
+        $max: { peakViewerCount: Math.max(0, count) },
       })
     )
   );
@@ -559,7 +560,20 @@ export function flushPendingViewerCount(sessionId: string) {
   pendingViewerCounts.delete(sessionId);
   return LiveStreamSession.findByIdAndUpdate(sessionId, {
     viewerCount: Math.max(0, count),
+    $max: { peakViewerCount: Math.max(0, count) },
   });
+}
+
+/** Ends a live session as an admin. Same steps as when the host ends it. */
+export async function endSessionAsAdmin(sessionId: string, adminId: string) {
+  const session = await LiveStreamSession.findById(sessionId);
+  if (!session) throw new Error("Live stream not found");
+  if (session.status === "ended") return { alreadyEnded: true };
+  await endSessionRecord(
+    session as mongoose.Document & ILiveStreamSession & { _id: mongoose.Types.ObjectId },
+    { endedBy: adminId, reason: "admin_ended" }
+  );
+  return { alreadyEnded: false };
 }
 
 export async function getLiveReplays(opts: {

@@ -51,6 +51,11 @@ const reportSchema = new mongoose.Schema(
       ref: "User",
       default: null,
     },
+    liveSession: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "LiveStreamSession",
+      default: null,
+    },
     reasonKey: { type: String, required: true },
     /** Alias of reasonKey for clients/admin that read `reason` */
     reason: { type: String, default: "" },

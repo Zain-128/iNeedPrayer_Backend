@@ -282,7 +282,7 @@ export async function verifyAppleReceipt(
   }
 }
 
-function loadGoogleServiceAccount(): any | null {
+export function loadGoogleServiceAccount(): any | null {
   const saPathEnv = process.env.GOOGLE_SERVICE_ACCOUNT_PATH;
   const saJsonEnv =
     process.env.GOOGLE_SERVICE_ACCOUNT_JSON || process.env.IN_APP_CREDENTIALS;

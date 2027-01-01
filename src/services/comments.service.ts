@@ -43,7 +43,7 @@ export async function listCommentsForPost(postId: string, viewerId?: string) {
   if (!post) throw httpError("Post not found", 404);
   if (post.moderationStatus === "Hidden") throw httpError("Post not found", 404);
 
-  const all = await Comment.find({ post: postId })
+  const all = await Comment.find({ post: postId, hidden: { $ne: true } })
     .sort({ createdAt: 1 })
     .populate("author", "name avatar")
     .lean();

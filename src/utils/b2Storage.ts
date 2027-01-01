@@ -1,4 +1,4 @@
-import { HeadBucketCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
   B2_APPLICATION_KEY,
   B2_BUCKET,
@@ -73,6 +73,11 @@ export async function uploadFileToB2(
   const cleanBase = B2_PUBLIC_URL_BASE.replace(/\/$/, "");
   const cleanKey = objectKey.replace(/^\//, "");
   return `${cleanBase}/${cleanKey}`;
+}
+
+/** Deletes one object from the bucket. Throws if the bucket refuses. */
+export async function deleteObjectFromB2(bucket: string, objectKey: string): Promise<void> {
+  await getClient().send(new DeleteObjectCommand({ Bucket: bucket, Key: objectKey }));
 }
 
 /**

@@ -20,6 +20,8 @@ const commentSchema = new mongoose.Schema(
       ref: "Comment",
       default: null,
     },
+    // Set by an admin report action. Hidden comments are left out of the app.
+    hidden: { type: Boolean, default: false },
     praysCount: { type: Number, default: 0 },
     praisesCount: { type: Number, default: 0 },
   },

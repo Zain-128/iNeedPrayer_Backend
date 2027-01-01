@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { loadCoinPackages } from "./coinPackages.service.js";
 import {
   COINS_PACKAGES,
   type CoinPackageDef,
@@ -570,8 +571,10 @@ export async function settleWithdrawalInWallet(
   }
 }
 
-export function matchCoinPackage(productId: string): CoinPackageDef | null {
+export async function matchCoinPackage(productId: string): Promise<CoinPackageDef | null> {
   const clean = productId.trim().toLowerCase();
+  // All packages, active or not: a purchase already paid for must still match.
+  const COINS_PACKAGES = await loadCoinPackages({ activeOnly: false });
 
   // 1. Direct match on googlePlayProductId or appStoreProductId
   for (const pkg of COINS_PACKAGES) {
@@ -639,7 +642,7 @@ export async function verifyAndProcessIapPurchase(opts: {
   }
 
   const cleanSku = productId.trim();
-  const matchedPkg = matchCoinPackage(cleanSku);
+  const matchedPkg = await matchCoinPackage(cleanSku);
 
   if (!matchedPkg) {
     throw httpError(`Invalid or unrecognized productId: ${cleanSku}`, 400);

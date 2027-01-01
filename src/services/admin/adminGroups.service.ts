@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { Group } from "../../models/group.model.js";
 import { Post } from "../../models/post.model.js";
 import { User } from "../../models/user.model.js";
+import { Report } from "../../models/report.model.js";
 import {
   escapeRegex,
   formatDisplayDate,
@@ -9,6 +10,23 @@ import {
   listMeta,
   parsePageLimit,
 } from "./admin.helpers.js";
+
+/** Post and report counts for groups, counted from the posts and reports themselves. */
+async function groupCounts(ids: mongoose.Types.ObjectId[]) {
+  const [postRows, reportRows] = await Promise.all([
+    Post.aggregate<{ _id: mongoose.Types.ObjectId; count: number }>([
+      { $match: { group: { $in: ids } } },
+      { $group: { _id: "$group", count: { $sum: 1 } } },
+    ]),
+    Report.aggregate<{ _id: mongoose.Types.ObjectId; count: number }>([
+      { $match: { group: { $in: ids } } },
+      { $group: { _id: "$group", count: { $sum: 1 } } },
+    ]),
+  ]);
+  const posts = new Map(postRows.map((r) => [String(r._id), r.count]));
+  const reports = new Map(reportRows.map((r) => [String(r._id), r.count]));
+  return { posts, reports };
+}
 
 export async function listGroups(query: Record<string, unknown>) {
   const { page, limit, skip } = parsePageLimit(query);
@@ -40,6 +58,8 @@ export async function listGroups(query: Record<string, unknown>) {
     if (r._id === "Suspended") stats.suspended = r.count;
   }
 
+  const counts = await groupCounts(docs.map((g) => g._id as mongoose.Types.ObjectId));
+
   return {
     data: docs.map((g) => ({
       id: g._id.toString(),
@@ -49,8 +69,8 @@ export async function listGroups(query: Record<string, unknown>) {
       ownerEmail: (g.createdBy as { email?: string })?.email || "",
       privacy: (g.privacy as "Public" | "Private") || "Public",
       members: g.memberCount ?? 0,
-      posts: g.postsCount ?? 0,
-      reports: g.reportsCount ?? 0,
+      posts: counts.posts.get(g._id.toString()) ?? 0,
+      reports: counts.reports.get(g._id.toString()) ?? 0,
       status: (g.status as "Active" | "Pending" | "Suspended") || "Active",
       image: g.image || "",
       createdAt: formatDisplayDate(g.createdAt),
@@ -80,8 +100,8 @@ export async function getGroup(id: string) {
     ownerEmail: (g.createdBy as { email?: string })?.email || "",
     privacy: g.privacy || "Public",
     members: g.memberCount ?? 0,
-    posts: g.postsCount ?? 0,
-    reports: g.reportsCount ?? 0,
+    posts: await Post.countDocuments({ group: id }),
+    reports: await Report.countDocuments({ group: id }),
     status: g.status || "Active",
     image: g.image || "",
     images: (g as any).images || [],

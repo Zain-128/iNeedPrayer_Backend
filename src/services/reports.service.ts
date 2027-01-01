@@ -245,8 +245,7 @@ export async function reportLive(
   const report = await Report.create({
     ...reportPayload(reporterId, reasonKey, text),
     targetType: "live",
-    // session id stored in otherText/meta via reason fields; also keep in otherText if needed
-    otherText: text || `session:${sessionId}`,
+    liveSession: sessionId,
   });
   void recordAdminActivity({
     type: "live_reported",

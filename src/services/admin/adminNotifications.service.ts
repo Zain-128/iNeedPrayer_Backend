@@ -3,6 +3,7 @@ import { Notification } from "../../models/notification.model.js";
 import { AdminBroadcast } from "../../models/adminBroadcast.model.js";
 import { AdminActivity } from "../../models/adminActivity.model.js";
 import { User } from "../../models/user.model.js";
+import { audienceUserIds } from "../audience.service.js";
 import {
   escapeRegex,
   formatDisplayDate,
@@ -85,17 +86,8 @@ export async function broadcastNotification(
   const audience = body.audience || "All Users";
   const kind = body.kind || "announcement";
 
-  let userFilter: Record<string, unknown> = {
-    role: { $ne: "admin" },
-    status: { $ne: "blocked" },
-  };
-
-  // Reserved audience filters for later expansion
-  if (audience === "Church Owners") {
-    // keep all eligible users for now; ownership filter TBD with billing/roles
-  }
-
-  const users = await User.find(userFilter).select("_id").lean();
+  const userIds = await audienceUserIds(audience);
+  const users = userIds.map((_id) => ({ _id }));
 
   let sentByName = "Admin";
   if (adminUserId && mongoose.isValidObjectId(adminUserId)) {

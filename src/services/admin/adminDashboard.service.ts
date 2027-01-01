@@ -4,6 +4,7 @@ import { Church } from "../../models/church.model.js";
 import { Group } from "../../models/group.model.js";
 import { Post } from "../../models/post.model.js";
 import { Report } from "../../models/report.model.js";
+import { PlatformTransaction } from "../../models/platformTransaction.model.js";
 import { LiveStreamSession } from "../../models/liveStreamSession.model.js";
 import {
   UserSubscription,
@@ -131,111 +132,152 @@ export async function getDemographics() {
   };
 }
 
-/** Monthly Revenue Target card — billing not live yet; returns zeros + env target. */
+/** Money that counts as revenue: completed sales, donations and coin purchases. Refunds and withdrawals do not. */
+const REVENUE_TYPES = ["Subscription", "Donation", "Coins Purchase"] as const;
+
+async function revenueCents(from: Date, to: Date) {
+  const rows = await PlatformTransaction.aggregate<{ _id: null; total: number }>([
+    {
+      $match: {
+        type: { $in: REVENUE_TYPES },
+        status: "Completed",
+        occurredAt: { $gte: from, $lt: to },
+      },
+    },
+    { $group: { _id: null, total: { $sum: "$amountCents" } } },
+  ]);
+  return rows[0]?.total ?? 0;
+}
+
+function money(dollars: number) {
+  return `$${dollars >= 1000 ? `${(dollars / 1000).toFixed(1)}K` : dollars.toFixed(0)}`;
+}
+
+/** Monthly Revenue Target card: revenue this month against the target set in the environment. */
 export async function getRevenueTarget() {
   const target = Number(process.env.ADMIN_MONTHLY_REVENUE_TARGET || 20000);
-  const revenue = 0;
-  const today = 0;
+  const now = new Date();
+  const startThisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+  const startLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const tomorrow = new Date(startToday.getTime() + 86_400_000);
+
+  const [thisMonthCents, lastMonthCents, todayCents] = await Promise.all([
+    revenueCents(startThisMonth, new Date(now.getFullYear(), now.getMonth() + 1, 1)),
+    revenueCents(startLastMonth, startThisMonth),
+    revenueCents(startToday, tomorrow),
+  ]);
+
+  const revenue = thisMonthCents / 100;
+  const previous = lastMonthCents / 100;
+  const changePercent = pctChange(revenue, previous);
   const progressPercent =
     target > 0 ? Math.min(100, Math.round((revenue / target) * 10000) / 100) : 0;
 
   return {
     progressPercent,
-    change: "+0%",
-    changePercent: 0,
-    target: `$${(target / 1000).toFixed(target % 1000 === 0 ? 0 : 1)}K`,
+    change: `${changePercent >= 0 ? "+" : ""}${changePercent}%`,
+    changePercent,
+    target: money(target),
     targetRaw: target,
-    revenue: `$${(revenue / 1000).toFixed(1)}K`,
+    revenue: money(revenue),
     revenueRaw: revenue,
-    today: `$${today}`,
-    todayRaw: today,
-    message:
-      "Revenue tracking will populate once subscriptions/donations billing is connected.",
+    today: money(todayCents / 100),
+    todayRaw: todayCents / 100,
   };
 }
 
-/** Statistics chart — new users + new posts per month (Sales / Revenue placeholders). */
+/** Statistics chart: sales (completed payments) and revenue (dollars) per month of the year. */
 export async function getStatistics(year?: number) {
   const y = year ?? new Date().getFullYear();
   const start = new Date(y, 0, 1);
   const end = new Date(y + 1, 0, 1);
 
-  const [userRows, postRows] = await Promise.all([
-    User.aggregate([
-      {
-        $match: {
-          role: { $ne: "admin" },
-          createdAt: { $gte: start, $lt: end },
-        },
+  const rows = await PlatformTransaction.aggregate<{
+    _id: { month: number };
+    sales: number;
+    cents: number;
+  }>([
+    {
+      $match: {
+        type: { $in: REVENUE_TYPES },
+        status: "Completed",
+        occurredAt: { $gte: start, $lt: end },
       },
-      {
-        $group: {
-          _id: { month: { $month: "$createdAt" } },
-          count: { $sum: 1 },
-        },
+    },
+    {
+      $group: {
+        _id: { month: { $month: "$occurredAt" } },
+        sales: { $sum: 1 },
+        cents: { $sum: "$amountCents" },
       },
-    ]),
-    Post.aggregate([
-      { $match: { createdAt: { $gte: start, $lt: end } } },
-      {
-        $group: {
-          _id: { month: { $month: "$createdAt" } },
-          count: { $sum: 1 },
-        },
-      },
-    ]),
+    },
   ]);
 
-  const users = Array(12).fill(0);
-  const posts = Array(12).fill(0);
-  for (const r of userRows) users[r._id.month - 1] = r.count;
-  for (const r of postRows) posts[r._id.month - 1] = r.count;
+  const sales = Array(12).fill(0);
+  const revenue = Array(12).fill(0);
+  for (const r of rows) {
+    sales[r._id.month - 1] = r.sales;
+    revenue[r._id.month - 1] = Math.round(r.cents) / 100;
+  }
 
   return {
-    categories: [
-      "Jan",
-      "Feb",
-      "Mar",
-      "Apr",
-      "May",
-      "Jun",
-      "Jul",
-      "Aug",
-      "Sep",
-      "Oct",
-      "Nov",
-      "Dec",
-    ],
-    // UI chart labels: Sales / Revenue — mapped to users / posts until billing exists
-    sales: users,
-    revenue: posts,
+    categories: ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"],
+    sales,
+    revenue,
     series: [
-      { name: "Sales", data: users },
-      { name: "Revenue", data: posts },
+      { name: "Sales", data: sales },
+      { name: "Revenue", data: revenue },
     ],
   };
 }
 
-/** Recent subscriptions table — empty until billing is connected. */
+function billingLabel(billing?: string): "Monthly" | "Yearly" | "Lifetime" {
+  const b = (billing ?? "").toLowerCase();
+  if (b.includes("life")) return "Lifetime";
+  if (b.includes("year") || b.includes("annual")) return "Yearly";
+  return "Monthly";
+}
+
+/** Newest subscriptions, for the dashboard table. */
 export async function getRecentSubscriptions(opts: {
   status?: string;
   plan?: string;
   limit?: number;
 }) {
   const limit = Math.min(50, Math.max(1, opts.limit ?? 10));
+  const filter: Record<string, unknown> = {};
+  if (opts.status === "Active") filter.status = "Active";
+  if (opts.plan) filter.billing = new RegExp(opts.plan, "i");
+
+  const [total, docs] = await Promise.all([
+    UserSubscription.countDocuments(filter),
+    UserSubscription.find(filter)
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .populate("user", "name email avatar")
+      .lean(),
+  ]);
+
+  const data = docs.map((d) => {
+    const user = d.user as unknown as { _id?: unknown; name?: string; email?: string; avatar?: string } | null;
+    const status: "Active" | "Pending" | "Failed" =
+      d.status === "Active" ? "Active" : d.paymentStatus === "Failed" ? "Failed" : "Pending";
+    return {
+      id: String(d._id),
+      userName: user?.name ?? "",
+      userEmail: user?.email ?? "",
+      plan: billingLabel(d.billing),
+      amount: `$${((d.amountCents ?? 0) / 100).toFixed(2)}`,
+      status,
+      avatar: user?.avatar ?? "",
+      purchasedAt: formatDisplayDate(d.startDate),
+    };
+  });
+
   return {
-    data: [] as Array<{
-      id: string;
-      userName: string;
-      userEmail: string;
-      plan: "Monthly" | "Yearly" | "Lifetime";
-      amount: string;
-      status: "Active" | "Pending" | "Failed";
-      avatar: string;
-      purchasedAt: string;
-    }>,
-    meta: { total: 0, limit },
-    message: "No subscriptions yet — billing module not connected.",
+    data,
+    meta: { total, limit },
   };
 }
 
@@ -365,19 +407,41 @@ export async function getAnalyticsOverview(range: "week" | "month" = "month") {
     byDay.set(key, cur);
   }
 
-  const series = [...byDay.entries()].map(([date, v]) => ({
-    name: date,
-    prayers: v.prayers,
-    praises: v.praises,
-    users: 0,
-    donations: 0,
-  }));
+  const [donationRows, dailyDonations, dailyUsers] = await Promise.all([
+    PlatformTransaction.aggregate<{ _id: null; cents: number }>([
+      { $match: { type: "Donation", status: "Completed" } },
+      { $group: { _id: null, cents: { $sum: "$amountCents" } } },
+    ]),
+    PlatformTransaction.aggregate<{ _id: string; cents: number }>([
+      { $match: { type: "Donation", status: "Completed", occurredAt: { $gte: start } } },
+      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$occurredAt" } }, cents: { $sum: "$amountCents" } } },
+    ]),
+    User.aggregate<{ _id: string; count: number }>([
+      { $match: { role: { $ne: "admin" }, createdAt: { $gte: start } } },
+      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, count: { $sum: 1 } } },
+    ]),
+  ]);
+  const donationsByDay = new Map(dailyDonations.map((r) => [r._id, r.cents / 100]));
+  const usersByDay = new Map(dailyUsers.map((r) => [r._id, r.count]));
+  const totalDonations = (donationRows[0]?.cents ?? 0) / 100;
+
+  const allDays = new Set([...byDay.keys(), ...donationsByDay.keys(), ...usersByDay.keys()]);
+  const series = [...allDays].sort().map((date) => {
+    const v = byDay.get(date) ?? { prayers: 0, praises: 0 };
+    return {
+      name: date,
+      prayers: v.prayers,
+      praises: v.praises,
+      users: usersByDay.get(date) ?? 0,
+      donations: donationsByDay.get(date) ?? 0,
+    };
+  });
 
   return {
     stats: {
       totalUsers,
       totalPrayerRequests,
-      totalDonations: 0,
+      totalDonations,
       activeChurches,
       newUsersInRange: newUsers,
       totalChurches,

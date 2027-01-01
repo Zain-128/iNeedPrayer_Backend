@@ -7,6 +7,7 @@ import type {
 } from "../../models/announcement.model.js";
 import { Notification } from "../../models/notification.model.js";
 import { User } from "../../models/user.model.js";
+import { audienceUserIds } from "../audience.service.js";
 import {
   escapeRegex,
   formatDisplayDate,
@@ -53,18 +54,6 @@ function mapAnnouncement(a: {
     createdAt: formatDisplayDate(a.createdAt),
     updatedAt: formatDisplayDate(a.updatedAt),
   };
-}
-
-async function audienceUserFilter(audience?: string) {
-  const filter: Record<string, unknown> = {
-    role: { $ne: "admin" },
-    status: { $ne: "blocked" },
-  };
-  // Reserved for future audience segmentation
-  if (audience === "Church Owners" || audience === "Church Members") {
-    return filter;
-  }
-  return filter;
 }
 
 export async function listAnnouncements(query: Record<string, unknown>) {
@@ -189,25 +178,19 @@ export async function deleteAnnouncement(id: string) {
   return { message: "Deleted", id };
 }
 
-export async function publishAnnouncement(id: string) {
-  if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
-  const a = await Announcement.findById(id);
-  if (!a) throw httpError("Announcement not found", 404);
-  if (a.status === "Published") {
-    throw httpError("Announcement is already published", 409);
-  }
-
-  a.status = "Published";
-  a.publishedAt = new Date();
-
-  const users = await User.find(await audienceUserFilter(a.audience))
-    .select("_id")
-    .lean();
-
-  if (users.length) {
+/** Sends the in-app notifications of an announcement to its audience. Returns how many. */
+async function deliverAnnouncement(a: {
+  _id: mongoose.Types.ObjectId;
+  title: string;
+  summary?: string;
+  content?: string;
+  audience?: string;
+}) {
+  const ids = await audienceUserIds(a.audience);
+  if (ids.length) {
     await Notification.insertMany(
-      users.map((u) => ({
-        user: u._id,
+      ids.map((userId) => ({
+        user: userId,
         title: a.title,
         body: a.summary || a.content,
         kind: "announcement",
@@ -217,12 +200,39 @@ export async function publishAnnouncement(id: string) {
       }))
     );
   }
+  return ids.length;
+}
 
-  await a.save();
-  return {
-    ...mapAnnouncement(a),
-    notificationsSent: users.length,
-  };
+export async function publishAnnouncement(id: string) {
+  if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
+  // Claimed in one step, so an announcement is never delivered twice.
+  const claimed = await Announcement.findOneAndUpdate(
+    { _id: id, status: { $ne: "Published" } },
+    { status: "Published", publishedAt: new Date() },
+    { new: true }
+  );
+  if (!claimed) {
+    const exists = await Announcement.exists({ _id: id });
+    if (!exists) throw httpError("Announcement not found", 404);
+    throw httpError("Announcement is already published", 409);
+  }
+  const notificationsSent = await deliverAnnouncement(claimed);
+  return { ...mapAnnouncement(claimed), notificationsSent };
+}
+
+/** Called by the scheduler: publishes every scheduled announcement whose time has come. */
+export async function publishDueAnnouncements(now = new Date()) {
+  const due = await Announcement.find({ status: "Scheduled", scheduledAt: { $lte: now } })
+    .select("_id")
+    .lean();
+  for (const a of due) {
+    try {
+      await publishAnnouncement(String(a._id));
+    } catch (err) {
+      console.error("[scheduler] announcement publish failed:", err);
+    }
+  }
+  return due.length;
 }
 
 export async function archiveAnnouncement(id: string) {

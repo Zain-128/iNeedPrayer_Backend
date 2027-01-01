@@ -16,6 +16,8 @@ import * as adminEvents from "../services/admin/adminEvents.service.js";
 import * as adminPush from "../services/admin/adminPush.service.js";
 import * as adminSettings from "../services/admin/adminSettings.service.js";
 import * as adminSearch from "../services/admin/adminSearch.service.js";
+import * as coinPackages from "../services/coinPackages.service.js";
+import * as adminWallet from "../services/admin/adminWallet.service.js";
 import * as website from "../services/website.service.js";
 import { paramStr } from "../utils/routeParams.js";
 
@@ -724,6 +726,24 @@ export const rejectWithdrawal = respond((req) =>
 
 export const listTransactions = respond((req) => adminMonetization.listTransactions(q(req)));
 export const getTransaction = respond((req) => adminMonetization.getTransaction(idOf(req)));
+
+export const deleteLiveRecording = respond((req) => adminContent.deleteLiveRecording(idOf(req)));
+
+// ── Coin packages and purchases ──
+export const listCoinPackages = respond(() => coinPackages.listCoinPackages());
+export const createCoinPackage = respond(
+  (req) => coinPackages.createCoinPackage(req.body ?? {}),
+  201
+);
+export const updateCoinPackage = respond((req) =>
+  coinPackages.updateCoinPackage(idOf(req), req.body ?? {})
+);
+export const listCoinPurchases = respond((req) => coinPackages.listCoinPurchases(q(req)));
+
+// ── Church staff and wallets, group wallet ──
+export const listChurchStaff = respond((req) => adminWallet.churchStaff(idOf(req)));
+export const getChurchWallet = respond((req) => adminWallet.churchWallet(idOf(req)));
+export const getGroupWallet = respond((req) => adminWallet.groupWallet(idOf(req)));
 
 export const deleteSubscription = respond((req) =>
   adminMonetization.deleteSubscription(idOf(req))

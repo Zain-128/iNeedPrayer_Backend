@@ -4,6 +4,7 @@ import app from "./src/app.js";
 import { createHttpServerWithSocket } from "./src/socket/httpServer.js";
 import { bootstrapActiveLiveSessions } from "./src/services/liveStream.service.js";
 import { startLiveStreamStaleJob } from "./src/jobs/liveStreamStaleJob.js";
+import { startScheduledSendJob } from "./src/jobs/scheduledSendJob.js";
 import { dbConnect } from "./src/configs/db.connect.js";
 import { ensureAdminUser } from "./src/seed/seedAdminUser.js";
 import { verifySmtp } from "./src/services/email/mailer.js";
@@ -29,6 +30,7 @@ const start = async () => {
     await ensureAdminUser();
     await bootstrapActiveLiveSessions();
     startLiveStreamStaleJob();
+    startScheduledSendJob();
   } catch (err) {
     console.error("MongoDB connect failed; HTTP still listening:", err);
   }

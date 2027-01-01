@@ -46,6 +46,8 @@ router.delete("/churches/:id", admin.deleteChurch);
 router.post("/churches/:id/approve", admin.approveChurch);
 router.post("/churches/:id/suspend", admin.suspendChurch);
 router.post("/churches/:id/unsuspend", admin.unsuspendChurch);
+router.get("/churches/:id/staff", admin.listChurchStaff);
+router.get("/churches/:id/wallet", admin.getChurchWallet);
 
 // Groups
 router.get("/groups", admin.listGroups);
@@ -55,6 +57,7 @@ router.patch("/groups/:id", admin.updateGroup);
 router.delete("/groups/:id", admin.deleteGroup);
 router.post("/groups/:id/suspend", admin.suspendGroup);
 router.post("/groups/:id/unsuspend", admin.unsuspendGroup);
+router.get("/groups/:id/wallet", admin.getGroupWallet);
 
 // Content
 router.get("/content", admin.listContent);
@@ -70,6 +73,13 @@ router.get("/praises", admin.listPraises);
 router.get("/live-streams", admin.listLiveStreams);
 router.get("/live-streams/:id", admin.getLiveStream);
 router.post("/live-streams/:id/end", admin.endLiveStream);
+router.delete("/live-streams/:id/recording", admin.deleteLiveRecording);
+
+// Coin packages and purchases
+router.get("/coin-packages", admin.listCoinPackages);
+router.post("/coin-packages", admin.createCoinPackage);
+router.patch("/coin-packages/:id", admin.updateCoinPackage);
+router.get("/coin-purchases", admin.listCoinPurchases);
 
 // Reports
 router.get("/reports", admin.listReports);

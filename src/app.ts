@@ -1,3 +1,4 @@
+import emailUnsubscribeRoutes from "./routes/emailUnsubscribe.routes.js";
 import { maintenanceMode } from "./middleware/maintenance.middleware.js";
 import "dotenv/config";
 import express from "express";
@@ -155,6 +156,7 @@ app.use(async (_req, _res, next) => {
 
 app.use(maintenanceMode);
 
+app.use("/api/email", emailUnsubscribeRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/auth", authRoutes);
 app.use("/api/auth", socialAuthRoutes);
