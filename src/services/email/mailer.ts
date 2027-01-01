@@ -208,6 +208,8 @@ function getTransporter(): Transporter {
 // ============================================================
 
 export interface SendEmailOptions {
+  /** Where replies go. Defaults to the support address. */
+  replyTo?: string;
   bypassDedup?: boolean;
 }
 
@@ -276,7 +278,7 @@ export async function sendEmail(
     const fromAddress = `"${MAIL_FROM_NAME}" <${MAIL_FROM_EMAIL}>`;
     const info = await getTransporter().sendMail({
       from: fromAddress,
-      replyTo: SUPPORT_EMAIL || undefined,
+      replyTo: opts?.replyTo || SUPPORT_EMAIL || undefined,
       to: recipient,
       subject: content.subject,
       html: content.html,
@@ -351,6 +353,7 @@ export async function sendEmail(
 interface QueuedItem {
   to: string;
   content: EmailContent;
+  replyTo?: string;
   attempts: number;
   maxAttempts: number;
   queuedAt: number;
@@ -370,7 +373,10 @@ async function processQueueLoop(): Promise<void> {
 
     item.attempts += 1;
     try {
-      const ok = await sendEmail(item.to, item.content, { bypassDedup: true });
+      const ok = await sendEmail(item.to, item.content, {
+        bypassDedup: true,
+        replyTo: item.replyTo,
+      });
       if (!ok && item.attempts < item.maxAttempts) {
         // Only retry if it's not an anti-bounce or invalid error
         if (isDeliverableEmail(item.to)) {
@@ -397,7 +403,7 @@ async function processQueueLoop(): Promise<void> {
 export function queueEmail(
   to: string | null | undefined,
   content: EmailContent,
-  maxAttempts = 2
+  opts: { maxAttempts?: number; replyTo?: string } = {}
 ): void {
   const recipient = to?.trim().toLowerCase();
   if (!recipient || !isDeliverableEmail(recipient)) {
@@ -420,8 +426,9 @@ export function queueEmail(
   emailQueue.push({
     to: recipient,
     content,
+    replyTo: opts.replyTo,
     attempts: 0,
-    maxAttempts: Math.min(3, Math.max(1, maxAttempts)),
+    maxAttempts: Math.min(3, Math.max(1, opts.maxAttempts ?? 2)),
     queuedAt: Date.now(),
   });
 
