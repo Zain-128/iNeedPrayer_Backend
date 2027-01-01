@@ -788,6 +788,7 @@ export const updateEvent = respond((req) =>
   adminEvents.updateEvent(idOf(req), req.body ?? {})
 );
 export const deleteEvent = respond((req) => adminEvents.deleteEvent(idOf(req)));
+export const listEventRsvps = respond((req) => adminEvents.listEventRsvps(idOf(req), q(req)));
 export const cancelEvent = respond((req) => adminEvents.cancelEvent(idOf(req)));
 
 // ── Push notifications ──

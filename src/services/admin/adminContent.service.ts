@@ -17,6 +17,37 @@ function contentTypeLabel(mode: string) {
   return "Prayer Request";
 }
 
+type MediaPost = {
+  image?: string;
+  images?: string[];
+  video?: string;
+  videos?: string[];
+  videoThumbnail?: string;
+  media?: { type?: string; url?: string; thumbnail?: string }[];
+};
+
+/** All photos and videos of a post, without duplicates. */
+export function postMedia(p: MediaPost) {
+  const images = [...new Set([p.image, ...(p.images ?? [])].filter((u): u is string => !!u))];
+  const videos = [...new Set([p.video, ...(p.videos ?? [])].filter((u): u is string => !!u))];
+  const media = (p.media ?? [])
+    .filter((m) => m.url)
+    .map((m) => ({ type: m.type === "video" ? "video" : "image", url: m.url as string, thumbnail: m.thumbnail ?? "" }));
+  if (media.length === 0) {
+    for (const url of images) media.push({ type: "image", url, thumbnail: "" });
+    for (const url of videos) media.push({ type: "video", url, thumbnail: p.videoThumbnail ?? "" });
+  }
+  const thumbnail = media.find((m) => m.thumbnail)?.thumbnail || images[0] || p.videoThumbnail || "";
+  return {
+    images,
+    videos,
+    videoThumbnail: p.videoThumbnail ?? "",
+    media,
+    thumbnail,
+    mediaCount: media.length,
+  };
+}
+
 export async function listContent(query: Record<string, unknown>) {
   const { page, limit, skip } = parsePageLimit(query);
   const filter: Record<string, unknown> = {};
@@ -76,6 +107,8 @@ export async function listContent(query: Record<string, unknown>) {
       prays: p.praysCount ?? 0,
       reports: reportMap.get(p._id.toString()) ?? 0,
       status: (p.moderationStatus as string) || "Published",
+      thumbnail: postMedia(p).thumbnail,
+      mediaCount: postMedia(p).mediaCount,
       createdAt: formatDisplayDate(p.createdAt),
     })),
     meta: listMeta(page, limit, total),
@@ -109,6 +142,7 @@ export async function getContent(id: string) {
     type: contentTypeLabel(p.mode),
     content: p.text || "",
     image: p.image || "",
+    ...postMedia(p),
     comments: p.commentsCount ?? 0,
     praises: p.praisesCount ?? 0,
     prays: p.praysCount ?? 0,

@@ -152,6 +152,7 @@ router.get("/events/:id", admin.getEvent);
 router.patch("/events/:id", admin.updateEvent);
 router.delete("/events/:id", admin.deleteEvent);
 router.post("/events/:id/cancel", admin.cancelEvent);
+router.get("/events/:id/rsvps", admin.listEventRsvps);
 
 // Push Notifications
 router.get("/push-notifications", admin.listPushNotifications);

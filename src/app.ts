@@ -1,3 +1,4 @@
+import { maintenanceMode } from "./middleware/maintenance.middleware.js";
 import "dotenv/config";
 import express from "express";
 import authRoutes from "./routes/auth.routes.js";
@@ -151,6 +152,8 @@ app.use(async (_req, _res, next) => {
   }
   next();
 });
+
+app.use(maintenanceMode);
 
 app.use("/api/auth", authRoutes);
 app.use("/auth", authRoutes);

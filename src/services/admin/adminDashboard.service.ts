@@ -29,19 +29,14 @@ function metric(value: number, previous: number) {
 export async function getDashboardMetrics() {
   const now = new Date();
   const startThisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-  const startLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const endLastMonth = startThisMonth;
 
   const [
     totalUsers,
     usersThisMonth,
-    usersLastMonth,
     totalChurches,
     churchesThisMonth,
-    churchesLastMonth,
     prayerRequests,
     prayersThisMonth,
-    prayersLastMonth,
     activeSubscriptions,
     subscriptionsThisMonth,
   ] = await Promise.all([
@@ -50,23 +45,12 @@ export async function getDashboardMetrics() {
       role: { $ne: "admin" },
       createdAt: { $gte: startThisMonth },
     }),
-    User.countDocuments({
-      role: { $ne: "admin" },
-      createdAt: { $gte: startLastMonth, $lt: endLastMonth },
-    }),
     Church.countDocuments(),
     Church.countDocuments({ createdAt: { $gte: startThisMonth } }),
-    Church.countDocuments({
-      createdAt: { $gte: startLastMonth, $lt: endLastMonth },
-    }),
     Post.countDocuments({ mode: "prayer" }),
     Post.countDocuments({
       mode: "prayer",
       createdAt: { $gte: startThisMonth },
-    }),
-    Post.countDocuments({
-      mode: "prayer",
-      createdAt: { $gte: startLastMonth, $lt: endLastMonth },
     }),
     UserSubscription.countDocuments(activeSubscriptionFilter()),
     UserSubscription.countDocuments({
@@ -76,15 +60,10 @@ export async function getDashboardMetrics() {
   ]);
 
   return {
-    totalUsers: metric(totalUsers, totalUsers - usersThisMonth + usersLastMonth),
-    totalChurches: metric(
-      totalChurches,
-      totalChurches - churchesThisMonth + churchesLastMonth
-    ),
-    prayerRequests: metric(
-      prayerRequests,
-      prayerRequests - prayersThisMonth + prayersLastMonth
-    ),
+    // Previous total = current total minus what was added this month.
+    totalUsers: metric(totalUsers, totalUsers - usersThisMonth),
+    totalChurches: metric(totalChurches, totalChurches - churchesThisMonth),
+    prayerRequests: metric(prayerRequests, prayerRequests - prayersThisMonth),
     activeSubscriptions: metric(
       activeSubscriptions,
       activeSubscriptions - subscriptionsThisMonth
