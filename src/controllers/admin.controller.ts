@@ -727,6 +727,11 @@ export const rejectWithdrawal = respond((req) =>
 export const listTransactions = respond((req) => adminMonetization.listTransactions(q(req)));
 export const getTransaction = respond((req) => adminMonetization.getTransaction(idOf(req)));
 
+export const updateSubscriptionPlanPrice = respond((req) =>
+  adminMonetization.updatePlanPrice(idOf(req), req.body ?? {})
+);
+
+
 export const deleteLiveRecording = respond((req) => adminContent.deleteLiveRecording(idOf(req)));
 
 // ── Coin packages and purchases ──

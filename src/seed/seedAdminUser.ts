@@ -4,7 +4,8 @@ import { MONGO_URI } from "../contants.js";
 import { User } from "../models/user.model.js";
 
 export const ADMIN_EMAIL = "admin@ineedprayer.com";
-export const ADMIN_PASSWORD = "Admin@123";
+/** Read from the environment. Never written in the code or printed to the log. */
+export const ADMIN_PASSWORD = process.env.ADMIN_INITIAL_PASSWORD ?? "";
 export const ADMIN_NAME = "Admin";
 
 /**
@@ -36,6 +37,13 @@ export async function ensureAdminUser() {
     return { created: false, email: ADMIN_EMAIL };
   }
 
+  if (!ADMIN_PASSWORD) {
+    console.warn(
+      "No admin user exists and ADMIN_INITIAL_PASSWORD is not set, so no admin was created."
+    );
+    return { created: false, email: ADMIN_EMAIL };
+  }
+
   await User.create({
     email: ADMIN_EMAIL,
     password: ADMIN_PASSWORD,
@@ -44,14 +52,16 @@ export async function ensureAdminUser() {
     status: "active",
   });
 
-  console.log(`Admin user created: ${ADMIN_EMAIL}`);
-  console.log(`  Password: ${ADMIN_PASSWORD}`);
+  console.log(`Admin user created: ${ADMIN_EMAIL} (password from ADMIN_INITIAL_PASSWORD)`);
 
   return { created: true, email: ADMIN_EMAIL };
 }
 
 /** CLI / manual — always sets email, password, role, status. */
 export async function seedAdminUser() {
+  if (!ADMIN_PASSWORD) {
+    throw new Error("Set ADMIN_INITIAL_PASSWORD in the environment first.");
+  }
   await mongoose.connect(MONGO_URI as string);
 
   let user = await User.findOne({ email: ADMIN_EMAIL }).select("+password");
@@ -76,9 +86,7 @@ export async function seedAdminUser() {
     console.log(`Created admin user: ${ADMIN_EMAIL}`);
   }
 
-  console.log("Admin credentials:");
-  console.log(`  Email:    ${ADMIN_EMAIL}`);
-  console.log(`  Password: ${ADMIN_PASSWORD}`);
+  console.log(`Admin email: ${ADMIN_EMAIL}`);
   console.log("Login: POST /api/admin/auth/login");
 }
 

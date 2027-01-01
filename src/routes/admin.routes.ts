@@ -107,6 +107,7 @@ router.post("/subscription-plans", admin.createSubscriptionPlan);
 router.get("/subscription-plans/:id", admin.getSubscriptionPlan);
 router.put("/subscription-plans/:id", admin.updateSubscriptionPlan);
 router.patch("/subscription-plans/:id", admin.updateSubscriptionPlan);
+router.patch("/subscription-plans/:id/price", admin.updateSubscriptionPlanPrice);
 router.delete("/subscription-plans/:id", admin.deleteSubscriptionPlan);
 
 // Monetization - Subscriptions & Subscribers (Dashboard)

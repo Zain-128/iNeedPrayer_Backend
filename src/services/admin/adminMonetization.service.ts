@@ -82,6 +82,7 @@ export async function listSubscriptionPlans(query: Record<string, unknown>) {
       badge: (p as any).badge || "",
       description: p.description ?? "",
       price: p.priceCents / 100,
+      priceCents: p.priceCents,
       priceFormatted: formatMoney(p.priceCents),
       billingCycle: p.billingCycle,
       features: p.features ?? [],
@@ -117,6 +118,7 @@ export async function getSubscriptionPlan(id: string) {
     badge: (p as any).badge || "",
     description: p.description ?? "",
     price: p.priceCents / 100,
+    priceCents: p.priceCents,
     priceFormatted: formatMoney(p.priceCents),
     billingCycle: p.billingCycle,
     features: p.features ?? [],
@@ -130,9 +132,51 @@ export async function getSubscriptionPlan(id: string) {
   };
 }
 
+const BILLING_CYCLES = ["Monthly", "Yearly", "Lifetime"] as const;
+const PLAN_TARGETS = ["individual", "community", "church"] as const;
+
+function badPlan(message: string): never {
+  throw httpError(message, 400);
+}
+
+function checkPrice(value: unknown) {
+  if (!Number.isInteger(value) || (value as number) < 0) {
+    badPlan("priceCents must be a whole number of cents, 0 or more (499 = $4.99)");
+  }
+}
+
+function checkCycle(value: unknown) {
+  if (!(BILLING_CYCLES as readonly string[]).includes(String(value))) {
+    badPlan("billingCycle must be Monthly, Yearly or Lifetime");
+  }
+}
+
+/** Store product IDs must be unique, or a purchase could match the wrong plan. */
+async function checkStoreIds(
+  body: Record<string, unknown>,
+  exceptId?: string
+) {
+  const ids = [body.appStoreProductId, body.googlePlayProductId]
+    .filter((x): x is string => typeof x === "string" && x.trim() !== "")
+    .map((x) => x.trim());
+  if (ids.length === 0) return;
+  const clash = await SubscriptionPlan.exists({
+    _id: exceptId ? { $ne: exceptId } : { $exists: true },
+    $or: [{ appStoreProductId: { $in: ids } }, { googlePlayProductId: { $in: ids } }],
+  });
+  if (clash) throw httpError("Another plan already uses this store product ID", 409);
+}
+
 export async function createSubscriptionPlan(body: Record<string, unknown>) {
   const name = String(body.name ?? "").trim();
   if (!name) throw httpError("name is required", 400);
+  if (body.priceCents !== undefined) checkPrice(Number(body.priceCents));
+  if (body.billingCycle !== undefined) checkCycle(body.billingCycle);
+  if (body.target !== undefined && !(PLAN_TARGETS as readonly string[]).includes(String(body.target).toLowerCase())) {
+    badPlan("target must be individual, community or church");
+  }
+  if (body.features !== undefined && !Array.isArray(body.features)) badPlan("features must be a list");
+  await checkStoreIds(body);
 
   const priceCents =
     body.priceCents !== undefined
@@ -169,6 +213,10 @@ export async function updateSubscriptionPlan(
   if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
   const plan = await SubscriptionPlan.findById(id);
   if (!plan) throw httpError("Plan not found", 404);
+  if (body.priceCents !== undefined) checkPrice(Number(body.priceCents));
+  if (body.billingCycle !== undefined) checkCycle(body.billingCycle);
+  if (body.features !== undefined && !Array.isArray(body.features)) badPlan("features must be a list");
+  await checkStoreIds(body, id);
 
   if (body.name !== undefined) plan.name = String(body.name).trim();
   if (body.description !== undefined) {
@@ -206,6 +254,41 @@ export async function updateSubscriptionPlan(
 
   await plan.save();
   return getSubscriptionPlan(id);
+}
+
+/**
+ * Changes the price of a plan. Web (Stripe) checkouts use it at once. Apple and Google
+ * charge the price set in their own consoles, so the response says so when a plan has store IDs.
+ * Existing subscribers keep the price they signed up at.
+ */
+export async function updatePlanPrice(
+  id: string,
+  body: Record<string, unknown>
+) {
+  if (!mongoose.isValidObjectId(id)) throw httpError("Invalid id", 400);
+  if (body.priceCents === undefined) throw httpError("priceCents is required", 400);
+  checkPrice(Number(body.priceCents));
+  const plan = await SubscriptionPlan.findById(id);
+  if (!plan) throw httpError("Plan not found", 404);
+  const before = plan.priceCents;
+  await checkStoreIds(body, id);
+
+  plan.priceCents = Number(body.priceCents);
+  if (body.appStoreProductId !== undefined) (plan as any).appStoreProductId = String(body.appStoreProductId).trim();
+  if (body.googlePlayProductId !== undefined) (plan as any).googlePlayProductId = String(body.googlePlayProductId).trim();
+  await plan.save();
+
+  const warnings: string[] = [
+    "Existing subscribers keep the price they signed up at.",
+  ];
+  if (plan.appStoreProductId || plan.googlePlayProductId) {
+    warnings.push(
+      "The App Store and Google Play charge the price set in their consoles. Change it there too, so the app and the dashboard agree."
+    );
+  } else if (plan.priceCents > 0) {
+    warnings.push("This paid plan has no App Store or Google Play product ID, so the app cannot buy it.");
+  }
+  return { ...(await getSubscriptionPlan(id)), previousPriceCents: before, warnings };
 }
 
 export async function deleteSubscriptionPlan(id: string) {
